@@ -58,3 +58,7 @@ android/key.properties
 *.jks
 *.keystore
 *.ipa
+
+# Web PWA build artifacts
+web_app/node_modules/
+web_app/dist/

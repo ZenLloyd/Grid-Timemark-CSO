@@ -1,0 +1,18 @@
+{
+  "name": "Grid & TimeMark",
+  "short_name": "Grid & TM",
+  "description": "Kolase Laporan 1-50 Foto & Kamera Timestamp GPS — CSO, Gardener, TIM",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0F172A",
+  "theme_color": "#14B8A6",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/app-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
