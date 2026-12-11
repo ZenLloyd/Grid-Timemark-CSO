@@ -76,10 +76,18 @@ class TimemarkSettingsData {
   bool showGrid3x3;
   bool showSideVerifyCode;
   String bottomModeName;
+  bool showSubject;
+  String subjectText;
+  bool showDate;
+  double watermarkOpacity;
+  double watermarkScale;
+  int watermarkFontColorValue;
+  String aspectRatioId;
+  String? lastCapturedPath;
 
   TimemarkSettingsData({
-    this.activeTemplateId = 'waktu_lokasi',
-    this.accentColorValue = 0xFFF59E0B,
+    this.activeTemplateId = 'catatan_lapangan',
+    this.accentColorValue = 0xFF14B8A6,
     this.showLogo = false,
     this.logoPath,
     this.showCompany = false,
@@ -91,18 +99,26 @@ class TimemarkSettingsData {
     this.showTime = true,
     this.showAddress = true,
     this.showMiniMap = false,
-    this.showCoordinates = false,
+    this.showCoordinates = true,
     this.showAltitude = false,
     this.showStyledNote = false,
     this.styledNoteText = '',
     this.showTag = false,
     this.tagText = '',
-    this.showVerifyCode = false,
+    this.showVerifyCode = true,
     this.showCustomNotes = false,
     this.customNotes = const [],
     this.showGrid3x3 = false,
-    this.showSideVerifyCode = false,
+    this.showSideVerifyCode = true,
     this.bottomModeName = 'foto',
+    this.showSubject = false,
+    this.subjectText = '',
+    this.showDate = true,
+    this.watermarkOpacity = 1.0,
+    this.watermarkScale = 1.0,
+    this.watermarkFontColorValue = 0xFFFFFFFF,
+    this.aspectRatioId = 'full',
+    this.lastCapturedPath,
   });
 
   Map<String, dynamic> toJson() => {
@@ -131,6 +147,14 @@ class TimemarkSettingsData {
         'showGrid3x3': showGrid3x3,
         'showSideVerifyCode': showSideVerifyCode,
         'bottomModeName': bottomModeName,
+        'showSubject': showSubject,
+        'subjectText': subjectText,
+        'showDate': showDate,
+        'watermarkOpacity': watermarkOpacity,
+        'watermarkScale': watermarkScale,
+        'watermarkFontColorValue': watermarkFontColorValue,
+        'aspectRatioId': aspectRatioId,
+        'lastCapturedPath': lastCapturedPath,
       };
 
   factory TimemarkSettingsData.fromJson(Map<String, dynamic> j) {
@@ -162,12 +186,23 @@ class TimemarkSettingsData {
       styledNoteText: (j['styledNoteText'] as String?) ?? '',
       showTag: j['showTag'] as bool? ?? false,
       tagText: (j['tagText'] as String?) ?? '',
-      showVerifyCode: j['showVerifyCode'] as bool? ?? false,
+      showVerifyCode: j['showVerifyCode'] as bool? ?? true,
       showCustomNotes: j['showCustomNotes'] as bool? ?? false,
       customNotes: notes,
       showGrid3x3: j['showGrid3x3'] as bool? ?? false,
-      showSideVerifyCode: j['showSideVerifyCode'] as bool? ?? false,
+      showSideVerifyCode: j['showSideVerifyCode'] as bool? ?? true,
       bottomModeName: (j['bottomModeName'] as String?) ?? 'foto',
+      showSubject: j['showSubject'] as bool? ?? false,
+      subjectText: (j['subjectText'] as String?) ?? '',
+      showDate: j['showDate'] as bool? ?? true,
+      watermarkOpacity:
+          ((j['watermarkOpacity'] as num?)?.toDouble() ?? 1.0).clamp(0.2, 1.0),
+      watermarkScale:
+          ((j['watermarkScale'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 1.4),
+      watermarkFontColorValue:
+          (j['watermarkFontColorValue'] as num?)?.toInt() ?? 0xFFFFFFFF,
+      aspectRatioId: (j['aspectRatioId'] as String?) ?? 'full',
+      lastCapturedPath: j['lastCapturedPath'] as String?,
     );
   }
 }

@@ -892,6 +892,208 @@ class _GridScreenState extends State<GridScreen> {
   bool _showContextualPhotoBar = false;
   bool _isSwapModeActive = false; // Saat true -> tampil toast "Pilih foto untuk ditukar"
   int? _activeGesturePhotoIndex; // Foto yang sedang fokus aktif menerima gestur cubit / geser / rotasi
+  DateTime? _lastPhotoTapTime;
+  int? _lastPhotoTapIndex;
+  DateTime? _lastTextTapTime;
+  int? _lastTextTapIndex;
+
+  // Garis bantu sejajar (Sisi & Tengah) khusus untuk foto di dalam sel Grid
+  bool _enableEdgeSnapGuides = true;
+  bool _enableCenterSnapGuides = true;
+  bool _activePhotoCenterGuideX = false;
+  bool _activePhotoCenterGuideY = false;
+  bool _activePhotoEdgeLeft = false;
+  bool _activePhotoEdgeRight = false;
+  bool _activePhotoEdgeTop = false;
+  bool _activePhotoEdgeBottom = false;
+  final Map<int, Size> _photoCellSizes = {};
+
+  void _handlePhotoScaleStart(int index, ScaleStartDetails details) {
+    if (index < 0 || index >= _photos.length) return;
+    final entry = _photos[index];
+    if (entry.isLocked) return;
+    if (_activeGesturePhotoIndex != null && _activeGesturePhotoIndex != index) {
+      return;
+    }
+    setState(() {
+      _activeGesturePhotoIndex = index;
+      _selectedPhotoIndex = index;
+      _selectedTextIndex = null;
+      _showContextualPhotoBar = true;
+    });
+    entry.startScale = entry.scale;
+    entry.startRotation = entry.rotation;
+    entry.startPan = entry.panOffset;
+    entry.startFocalPoint = details.localFocalPoint;
+  }
+
+  void _handlePhotoScaleUpdate(int index, ScaleUpdateDetails details) {
+    if (index < 0 || index >= _photos.length) return;
+    final entry = _photos[index];
+    if (entry.isLocked) return;
+    if (_selectedPhotoIndex != index || _activeGesturePhotoIndex != index) {
+      return;
+    }
+
+    final cellSize = _photoCellSizes[index];
+    final cellW = cellSize?.width ?? 180.0;
+    final cellH = cellSize?.height ?? 180.0;
+
+    setState(() {
+      entry.scale = (entry.startScale * details.scale).clamp(0.15, 6.0);
+      entry.rotation = entry.startRotation + details.rotation;
+      final rawPan =
+          entry.startPan + (details.localFocalPoint - entry.startFocalPoint);
+      double px = rawPan.dx;
+      double py = rawPan.dy;
+      bool snapX = false;
+      bool snapY = false;
+      bool edgeL = false;
+      bool edgeR = false;
+      bool edgeT = false;
+      bool edgeB = false;
+
+      if (_enableCenterSnapGuides) {
+        if (px.abs() <= 6.0) {
+          px = 0.0;
+          snapX = true;
+        }
+        if (py.abs() <= 6.0) {
+          py = 0.0;
+          snapY = true;
+        }
+      }
+
+      if (_enableEdgeSnapGuides) {
+        final edgeDeltaX = ((cellW * entry.scale) - cellW).abs() / 2.0;
+        final edgeDeltaY = ((cellH * entry.scale) - cellH).abs() / 2.0;
+        const edgeTol = 7.0;
+
+        if (edgeDeltaX <= 1.0) {
+          if (px.abs() <= edgeTol) {
+            px = 0.0;
+            edgeL = true;
+            edgeR = true;
+          }
+        } else {
+          if ((px - edgeDeltaX).abs() <= edgeTol) {
+            px = edgeDeltaX;
+            edgeL = true;
+          } else if ((px + edgeDeltaX).abs() <= edgeTol) {
+            px = -edgeDeltaX;
+            edgeR = true;
+          }
+        }
+
+        if (edgeDeltaY <= 1.0) {
+          if (py.abs() <= edgeTol) {
+            py = 0.0;
+            edgeT = true;
+            edgeB = true;
+          }
+        } else {
+          if ((py - edgeDeltaY).abs() <= edgeTol) {
+            py = edgeDeltaY;
+            edgeT = true;
+          } else if ((py + edgeDeltaY).abs() <= edgeTol) {
+            py = -edgeDeltaY;
+            edgeB = true;
+          }
+        }
+      }
+
+      entry.panOffset = Offset(px, py);
+      _activePhotoCenterGuideX = snapX;
+      _activePhotoCenterGuideY = snapY;
+      _activePhotoEdgeLeft = edgeL;
+      _activePhotoEdgeRight = edgeR;
+      _activePhotoEdgeTop = edgeT;
+      _activePhotoEdgeBottom = edgeB;
+    });
+  }
+
+  void _handlePhotoScaleEnd(int index) {
+    if (_activeGesturePhotoIndex == index) {
+      setState(() {
+        _activeGesturePhotoIndex = null;
+        _activePhotoCenterGuideX = false;
+        _activePhotoCenterGuideY = false;
+        _activePhotoEdgeLeft = false;
+        _activePhotoEdgeRight = false;
+        _activePhotoEdgeTop = false;
+        _activePhotoEdgeBottom = false;
+      });
+    }
+  }
+
+  void _openSnapGuideSettingsDialog() {
+    bool tempEdge = _enableEdgeSnapGuides;
+    bool tempCenter = _enableCenterSnapGuides;
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDlgState) {
+            return AlertDialog(
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18)),
+              title: const Text(
+                'Pengaturan Garis Bantu',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    activeColor: const Color(0xFF3B82F6),
+                    title: const Text(
+                      'Garis bantu sejajar (Sisi)',
+                      style:
+                          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    value: tempEdge,
+                    onChanged: (v) =>
+                        setDlgState(() => tempEdge = v ?? true),
+                  ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    activeColor: const Color(0xFF3B82F6),
+                    title: const Text(
+                      'Garis bantu sejajar (Tengah)',
+                      style:
+                          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    value: tempCenter,
+                    onChanged: (v) =>
+                        setDlgState(() => tempCenter = v ?? true),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('BATAL'),
+                ),
+                FilledButton(
+                  onPressed: () {
+                    setState(() {
+                      _enableEdgeSnapGuides = tempEdge;
+                      _enableCenterSnapGuides = tempCenter;
+                    });
+                    Navigator.pop(ctx);
+                  },
+                  child: const Text('TERAPKAN'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
 
   int _selectedTemplateIndex = 0;
   int _selectedRatioIndex = 0; // Default IG 1:1
@@ -2175,8 +2377,19 @@ class _GridScreenState extends State<GridScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'Pengaturan Garis Bantu Sejajar',
+            icon: Icon(
+              Icons.settings_outlined,
+              size: 21,
+              color: (_enableEdgeSnapGuides || _enableCenterSnapGuides)
+                  ? scheme.primary
+                  : null,
+            ),
+            onPressed: _openSnapGuideSettingsDialog,
+          ),
           const ThemeToggleButton(),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           TextButton(
             onPressed: _isSaving ? null : _exportGridToGallery,
             child: Text(
@@ -2195,9 +2408,11 @@ class _GridScreenState extends State<GridScreen> {
       body: Column(
         children: [
           // AREA KANVAS TENGAH DENGAN RASIO PILIHAN + OVERLAY TEKS/STIKER/PIP/GAMBAR KUAS
+          // Gestur pinch-zoom / geser / rotasi aktif di seluruh area kanvas & luar kotak
+          // selama ada foto yang dipilih, jadi tidak harus menjepit jari di dalam kotak kecil.
           Expanded(
             child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
+              behavior: HitTestBehavior.opaque,
               onTap: () {
                 if (_selectedPhotoIndex != null || _selectedTextIndex != null) {
                   setState(() {
@@ -2208,6 +2423,18 @@ class _GridScreenState extends State<GridScreen> {
                   });
                 }
               },
+              onScaleStart: (_selectedPhotoIndex != null &&
+                      _activeSheetTab != EditorBottomTab.gambar)
+                  ? (d) => _handlePhotoScaleStart(_selectedPhotoIndex!, d)
+                  : null,
+              onScaleUpdate: (_selectedPhotoIndex != null &&
+                      _activeSheetTab != EditorBottomTab.gambar)
+                  ? (d) => _handlePhotoScaleUpdate(_selectedPhotoIndex!, d)
+                  : null,
+              onScaleEnd: (_selectedPhotoIndex != null &&
+                      _activeSheetTab != EditorBottomTab.gambar)
+                  ? (_) => _handlePhotoScaleEnd(_selectedPhotoIndex!)
+                  : null,
               child: Stack(
               alignment: Alignment.center,
               children: [
@@ -2368,8 +2595,22 @@ class _GridScreenState extends State<GridScreen> {
                                         padding: const EdgeInsets.all(14),
                                         child: GestureDetector(
                                           behavior: HitTestBehavior.opaque,
-                                          onDoubleTap: () => _openTextEditDialog(t),
                                           onTap: () {
+                                            final now = DateTime.now();
+                                            final isDoubleTap =
+                                                _lastTextTapIndex == i &&
+                                                    _lastTextTapTime != null &&
+                                                    now
+                                                            .difference(
+                                                                _lastTextTapTime!)
+                                                            .inMilliseconds <
+                                                        300;
+                                            _lastTextTapIndex = i;
+                                            _lastTextTapTime = now;
+                                            if (isDoubleTap) {
+                                              _openTextEditDialog(t);
+                                              return;
+                                            }
                                             setState(() {
                                               _selectedTextIndex = i;
                                               _textInputController.text = t.text;
@@ -3221,7 +3462,11 @@ class _GridScreenState extends State<GridScreen> {
             ? Border.all(color: _borderColor, width: _borderWidth)
             : null,
       ),
-      child: Stack(
+      child: LayoutBuilder(
+        builder: (context, cellConstraints) {
+          _photoCellSizes[index] =
+              Size(cellConstraints.maxWidth, cellConstraints.maxHeight);
+          return Stack(
         fit: StackFit.expand,
         children: [
           ClipRRect(
@@ -3232,6 +3477,34 @@ class _GridScreenState extends State<GridScreen> {
               behavior: HitTestBehavior.opaque,
               onTap: () {
                 if (_activeGesturePhotoIndex != null && _activeGesturePhotoIndex != index) return;
+                final now = DateTime.now();
+                final isDoubleTapSameCell = _selectedPhotoIndex == index &&
+                    _lastPhotoTapIndex == index &&
+                    _lastPhotoTapTime != null &&
+                    now.difference(_lastPhotoTapTime!).inMilliseconds < 300;
+                _lastPhotoTapIndex = index;
+                _lastPhotoTapTime = now;
+
+                if (isDoubleTapSameCell && !entry.isLocked) {
+                  setState(() {
+                    _selectedPhotoIndex = index;
+                    _selectedTextIndex = null;
+                    _showContextualPhotoBar = true;
+                    final bool isModified = entry.scale != 1.0 ||
+                        entry.rotation != 0.0 ||
+                        entry.panOffset != Offset.zero;
+                    if (isModified) {
+                      entry.scale = 1.0;
+                      entry.rotation = 0.0;
+                      entry.panOffset = Offset.zero;
+                      entry.fitMode = BoxFit.cover;
+                    } else {
+                      entry.toggleFitMode();
+                    }
+                  });
+                  return;
+                }
+
                 setState(() {
                   if (_isSwapModeActive &&
                       _selectedPhotoIndex != null &&
@@ -3244,61 +3517,15 @@ class _GridScreenState extends State<GridScreen> {
                   _showContextualPhotoBar = true;
                 });
               },
-              onDoubleTap: () {
-                if (entry.isLocked) return;
-                if (_selectedPhotoIndex != null && _selectedPhotoIndex != index) return;
-                setState(() {
-                  _selectedPhotoIndex = index;
-                  _selectedTextIndex = null;
-                  _showContextualPhotoBar = true;
-                  final bool isModified = entry.scale != 1.0 ||
-                      entry.rotation != 0.0 ||
-                      entry.panOffset != Offset.zero;
-                  if (isModified) {
-                    entry.scale = 1.0;
-                    entry.rotation = 0.0;
-                    entry.panOffset = Offset.zero;
-                    entry.fitMode = BoxFit.cover;
-                  } else {
-                    entry.toggleFitMode();
-                  }
-                });
-              },
-              onScaleStart: (details) {
-                if (entry.isLocked) return;
-                // Auto-lock: Jika ada foto lain yang sedang aktif dipilih atau sedang digestur, foto ini terkunci total!
-                if (_selectedPhotoIndex != null && _selectedPhotoIndex != index) return;
-                if (_activeGesturePhotoIndex != null && _activeGesturePhotoIndex != index) return;
-
-                setState(() {
-                  _activeGesturePhotoIndex = index;
-                  _selectedPhotoIndex = index;
-                  _selectedTextIndex = null;
-                  _showContextualPhotoBar = true;
-                });
-                entry.startScale = entry.scale;
-                entry.startRotation = entry.rotation;
-                entry.startPan = entry.panOffset;
-                entry.startFocalPoint = details.localFocalPoint;
-              },
-              onScaleUpdate: (details) {
-                if (entry.isLocked) return;
-                // Hanya foto yang sedang fokus dipilih & aktif gestur yang boleh digeser / dizoom / dirotate
-                if (_selectedPhotoIndex != index || _activeGesturePhotoIndex != index) return;
-
-                setState(() {
-                  entry.scale = (entry.startScale * details.scale).clamp(0.15, 6.0);
-                  entry.rotation = entry.startRotation + details.rotation;
-                  entry.panOffset = entry.startPan + (details.localFocalPoint - entry.startFocalPoint);
-                });
-              },
-              onScaleEnd: (_) {
-                if (_activeGesturePhotoIndex == index) {
-                  setState(() {
-                    _activeGesturePhotoIndex = null;
-                  });
-                }
-              },
+              onScaleStart: _selectedPhotoIndex == null
+                  ? (d) => _handlePhotoScaleStart(index, d)
+                  : null,
+              onScaleUpdate: _selectedPhotoIndex == null
+                  ? (d) => _handlePhotoScaleUpdate(index, d)
+                  : null,
+              onScaleEnd: _selectedPhotoIndex == null
+                  ? (_) => _handlePhotoScaleEnd(index)
+                  : null,
               child: SizedBox.expand(
                 child: Transform(
                   alignment: Alignment.center,
@@ -3329,6 +3556,75 @@ class _GridScreenState extends State<GridScreen> {
               ),
             ),
           ),
+          if (!_isSaving &&
+              _activeGesturePhotoIndex == index &&
+              _activePhotoCenterGuideX)
+            IgnorePointer(
+              child: Center(
+                child: Container(
+                  width: 1.6,
+                  height: double.infinity,
+                  color: const Color(0xFF38BDF8),
+                ),
+              ),
+            ),
+          if (!_isSaving &&
+              _activeGesturePhotoIndex == index &&
+              _activePhotoCenterGuideY)
+            IgnorePointer(
+              child: Center(
+                child: Container(
+                  height: 1.6,
+                  width: double.infinity,
+                  color: const Color(0xFF38BDF8),
+                ),
+              ),
+            ),
+          // Garis Bantu Sejajar (Sisi): Kiri, Kanan, Atas, Bawah sel foto
+          if (!_isSaving &&
+              _activeGesturePhotoIndex == index &&
+              _activePhotoEdgeLeft)
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                child: Container(width: 2.2, color: const Color(0xFF38BDF8)),
+              ),
+            ),
+          if (!_isSaving &&
+              _activeGesturePhotoIndex == index &&
+              _activePhotoEdgeRight)
+            Positioned(
+              right: 0,
+              top: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                child: Container(width: 2.2, color: const Color(0xFF38BDF8)),
+              ),
+            ),
+          if (!_isSaving &&
+              _activeGesturePhotoIndex == index &&
+              _activePhotoEdgeTop)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: Container(height: 2.2, color: const Color(0xFF38BDF8)),
+              ),
+            ),
+          if (!_isSaving &&
+              _activeGesturePhotoIndex == index &&
+              _activePhotoEdgeBottom)
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: Container(height: 2.2, color: const Color(0xFF38BDF8)),
+              ),
+            ),
           if (isDropTarget)
             IgnorePointer(
               child: Container(
@@ -3393,6 +3689,8 @@ class _GridScreenState extends State<GridScreen> {
               ),
             ),
         ],
+      );
+        },
       ),
     );
   }

@@ -27,7 +27,7 @@ void main() {
 
   testWidgets('UpdateDialog displays OBS-style update prompt and Nanti Saja / Update Sekarang', (tester) async {
     final info = AppUpdateInfo(
-      latestVersion: '1.2.0',
+      latestVersion: '1.3.0',
       latestBuildNumber: kCurrentBuildNumber + 1,
       apkUrl: kDefaultApkDownloadUrl,
       changelog: const [
@@ -63,7 +63,7 @@ void main() {
 
     expect(find.text('Pembaruan Tersedia!'), findsOneWidget);
     expect(find.text('v$kCurrentAppVersion'), findsOneWidget);
-    expect(find.text('v1.2.0'), findsOneWidget);
+    expect(find.text('v1.3.0'), findsOneWidget);
     expect(find.text('Fitur Auto-Update'), findsOneWidget);
     expect(find.text('Nanti Saja'), findsOneWidget);
     expect(find.text('Update Sekarang'), findsOneWidget);

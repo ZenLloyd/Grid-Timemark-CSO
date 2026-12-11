@@ -10,7 +10,7 @@ class ChangelogDialog extends StatefulWidget {
   const ChangelogDialog({
     super.key,
     required this.versionKey,
-    this.autoCloseSeconds = 5,
+    this.autoCloseSeconds = 10,
   });
 
   @override
@@ -87,6 +87,30 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
     final scheme = Theme.of(context).colorScheme;
 
     const items = [
+      _ChangelogItem(
+        title: 'Kamera Foto Mark & Video TimeMark Resmi Hadir',
+        description: 'Mode Foto dan Video lengkap dengan stempel waktu, alamat GPS, koordinat, peta mini, pilihan rasio (4:3, 16:9, 1:1, Full), dan 8 templat tanda air siap pakai.',
+      ),
+      _ChangelogItem(
+        title: 'Rekam Video + Watermark Otomatis & Kode Video',
+        description: 'Hasil rekaman video langsung ditempel tanda air TimeMark dengan label Kode Video otomatis dan tersimpan di Galeri.',
+      ),
+      _ChangelogItem(
+        title: 'Roda Zoom Melengkung Adaptif & Mulus',
+        description: 'Tahan tombol zoom untuk memunculkan roda zoom yang menyesuaikan lensa masing-masing HP, dioptimalkan agar tetap lancar di berbagai perangkat.',
+      ),
+      _ChangelogItem(
+        title: 'Foto Lokal (Preview Foto & Video Instan)',
+        description: 'Lihat hasil jepretan foto dan putar rekaman video terbaru langsung dari layar kamera tanpa harus pindah ke aplikasi galeri.',
+      ),
+      _ChangelogItem(
+        title: 'Dark Mode Penuh, Simpan Cepat & Shortcut Volume Bawah',
+        description: 'Foto Mark kini mendukung mode gelap, simpan foto JPEG HD jauh lebih cepat, kode verifikasi aktif otomatis, dan tombol Volume Bawah bisa dipakai untuk jepret/rekam.',
+      ),
+      _ChangelogItem(
+        title: 'Upgrade Editor Grid: Tap Instan, Garis Bantu & Zoom Bebas',
+        description: 'Pemilihan foto 0ms tanpa delay, garis bantu sejajar (Sisi & Tengah) yang bisa dimati-nyalakan, serta pinch-zoom foto yang leluasa hingga ke luar kotak sel.',
+      ),
       _ChangelogItem(
         title: 'Sistem Auto-Update In-App (Gaya OBS Studio)',
         description: 'Otomatis mendeteksi pembaruan saat aplikasi dibuka lengkap dengan rincian fitur baru, pilihan Update Sekarang (unduh & pasang langsung) atau Nanti Saja.',
@@ -183,7 +207,7 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
                           ),
                         ),
                         Text(
-                          'Pembaruan Versi 1.1.6',
+                          'Pembaruan Versi 1.2.0',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,

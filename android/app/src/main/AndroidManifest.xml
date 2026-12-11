@@ -2,8 +2,9 @@
     xmlns:tools="http://schemas.android.com/tools"
     package="com.example.grid_and_timemark">
 
-    <!-- Izin Kamera -->
+    <!-- Izin Kamera & Mikrofon (untuk mode Video) -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
@@ -17,8 +18,9 @@
     <!-- Izin Pasang Pembaruan APK In-App (OTA Auto-Update) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Izin Baca & Simpan Foto ke Galeri (Android 10 - Android 14+) -->
+    <!-- Izin Baca & Simpan Foto/Video ke Galeri (Android 10 - Android 14+) -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />

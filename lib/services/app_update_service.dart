@@ -5,8 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-const String kCurrentAppVersion = '1.1.6';
-const int kCurrentBuildNumber = 10;
+const String kCurrentAppVersion = '1.2.0';
+const int kCurrentBuildNumber = 11;
 
 const String kVersionJsonUrl =
     'https://raw.githubusercontent.com/ZenLloyd/Grid-Timemark-CSO/main/version.json';

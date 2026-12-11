@@ -92,7 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _checkAndShowChangelog() async {
-    const versionKey = '1_1_6';
+    const versionKey = '1_2_0';
     try {
       final dir = await getApplicationDocumentsDirectory();
       final file = File('${dir.path}/hide_changelog_$versionKey.txt');
@@ -216,7 +216,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       showDialog(
                         context: context,
                         builder: (ctx) =>
-                            const ChangelogDialog(versionKey: '1_1_6'),
+                            const ChangelogDialog(versionKey: '1_2_0'),
                       );
                     },
                   ),
@@ -448,7 +448,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: _MainOptionButton(
                       title: 'Foto Mark',
                       subtitle: 'Kamera Timestamp',
-                      badge: 'Coming Soon',
                       icon: Icons.camera_enhance_rounded,
                       gradientColors: const [
                         Color(0xFF0D9488), // Teal Cyan
@@ -466,23 +465,23 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Column(
                   children: [
                     Text(
-                      'Created by Latif Muhith Wibowo',
+                      'ZenLloyd',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 10.5,
-                        fontWeight: FontWeight.w300,
-                        letterSpacing: 0.6,
+                        fontWeight: FontWeight.w400,
+                        letterSpacing: 1.2,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      'ZenLloyd',
+                      'Created by Latif Muhith Wibowo',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.w300,
-                        letterSpacing: 1.2,
+                        letterSpacing: 0.6,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
@@ -504,7 +503,6 @@ class _MainOptionButton extends StatelessWidget {
   final IconData icon;
   final List<Color> gradientColors;
   final VoidCallback onTap;
-  final String? badge;
 
   const _MainOptionButton({
     required this.title,
@@ -512,105 +510,88 @@ class _MainOptionButton extends StatelessWidget {
     required this.icon,
     required this.gradientColors,
     required this.onTap,
-    this.badge,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 140),
+    return Container(
+      constraints: const BoxConstraints(minHeight: 140),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        gradient: LinearGradient(
+          colors: gradientColors,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: gradientColors.first.withValues(alpha: 0.28),
+            blurRadius: 16,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(24),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(24),
-          child: Ink(
+          child: Padding(
             padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            gradient: LinearGradient(
-              colors: gradientColors,
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: gradientColors.first.withValues(alpha: 0.32),
-                blurRadius: 16,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  if (badge != null)
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: Colors.amberAccent.withValues(alpha: 0.9),
-                        borderRadius: BorderRadius.circular(8),
+                        color: Colors.white.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(16),
                       ),
-                      child: Text(
-                        badge!,
-                        style: const TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.black87,
-                        ),
+                      child: Icon(
+                        icon,
+                        size: 28,
+                        color: Colors.white,
                       ),
-                    )
-                  else
-                    const SizedBox.shrink(),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(16),
                     ),
-                    child: Icon(
-                      icon,
-                      size: 28,
-                      color: Colors.white,
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.3,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: -0.3,
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.88),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.88),
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
-        ),
         ),
       ),
     );

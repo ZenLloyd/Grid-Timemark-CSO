@@ -1,18 +1,26 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:gal/gal.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../main.dart';
 import '../services/image_export_service.dart';
 import '../services/location_service.dart';
 import '../services/app_settings_service.dart';
 import '../services/photo_code_service.dart';
+import '../theme/app_theme.dart';
+import '../widgets/camera_zoom_wheel.dart';
 
 /// Model Catatan Tambahan ("Judul" & "Konten" persis video Timemark)
 class TimemarkNoteItem {
@@ -25,18 +33,20 @@ class TimemarkNoteItem {
   });
 }
 
-/// Model Templat Watermark Timemark
+/// Model Templat Watermark (Simpel & Bersih mengikuti gaya Truth Camera)
 class TimemarkTemplateSpec {
   final String id;
   final String name;
-  final String badge;
+  final String defaultTitle;
+  final IconData icon;
   final Color accentColor;
   final String description;
 
   const TimemarkTemplateSpec({
     required this.id,
     required this.name,
-    required this.badge,
+    required this.defaultTitle,
+    required this.icon,
     required this.accentColor,
     required this.description,
   });
@@ -44,71 +54,96 @@ class TimemarkTemplateSpec {
 
 const List<TimemarkTemplateSpec> kTimemarkTemplates = [
   TimemarkTemplateSpec(
-    id: 'waktu_lokasi',
-    name: 'Waktu & Lokasi',
-    badge: 'Default',
-    accentColor: Color(0xFFF59E0B),
-    description: 'Jam besar + garis vertikal + Tanggal & Lokasi',
+    id: 'catatan_lapangan',
+    name: 'Catatan Lapangan',
+    defaultTitle: '',
+    icon: Icons.notes_rounded,
+    accentColor: Color(0xFF14B8A6),
+    description: 'Simpel: Waktu, Tanggal, Lokasi & Koordinat',
   ),
   TimemarkTemplateSpec(
-    id: 'e_absensi',
-    name: 'e-Absensi',
-    badge: 'Absensi',
-    accentColor: Color(0xFFF59E0B),
-    description: 'Badge Absensi + Jam + Tanggal + Kode Foto',
+    id: 'absen_masuk',
+    name: 'Absen Masuk',
+    defaultTitle: 'Absen Masuk',
+    icon: Icons.login_rounded,
+    accentColor: Color(0xFF14B8A6),
+    description: 'Judul Absen Masuk + Waktu, Tanggal & Lokasi',
+  ),
+  TimemarkTemplateSpec(
+    id: 'absen_pulang',
+    name: 'Absen Pulang',
+    defaultTitle: 'Absen Pulang',
+    icon: Icons.logout_rounded,
+    accentColor: Color(0xFF0EA5E9),
+    description: 'Judul Absen Pulang + Waktu, Tanggal & Lokasi',
+  ),
+  TimemarkTemplateSpec(
+    id: 'watermark_tengah',
+    name: 'Watermark Tengah',
+    defaultTitle: '',
+    icon: Icons.center_focus_strong_rounded,
+    accentColor: Color(0xFF14B8A6),
+    description: 'Jam besar di tengah + Tanggal & Lokasi',
+  ),
+  TimemarkTemplateSpec(
+    id: 'lanskap',
+    name: 'Lanskap & Kebersihan',
+    defaultTitle: 'Lanskap & Kebersihan',
+    icon: Icons.eco_outlined,
+    accentColor: Color(0xFF10B981),
+    description: 'Header Lanskap + Waktu, Lokasi, Petugas & Catatan',
   ),
   TimemarkTemplateSpec(
     id: 'patroli',
-    name: 'Patroli',
-    badge: 'Patroli',
+    name: 'Patroli Keamanan',
+    defaultTitle: 'Patroli Keamanan',
+    icon: Icons.shield_outlined,
     accentColor: Color(0xFF2563EB),
-    description: 'Header biru Patroli + Jam besar + Lokasi',
+    description: 'Header Patroli + Waktu, Lokasi, Petugas & Catatan',
   ),
   TimemarkTemplateSpec(
-    id: 'selesai',
-    name: 'Selesai',
-    badge: 'Selesai',
-    accentColor: Color(0xFF10B981),
-    description: 'Jam + Centang Selesai + Tanggal & Alamat',
+    id: 'inspeksi',
+    name: 'Inspeksi Properti',
+    defaultTitle: 'Inspeksi Properti',
+    icon: Icons.home_work_outlined,
+    accentColor: Color(0xFFF59E0B),
+    description: 'Header Inspeksi + Waktu, Lokasi, Pemeriksa & Catatan',
   ),
   TimemarkTemplateSpec(
-    id: 'bersih',
-    name: 'Bersih',
-    badge: 'Bersih',
-    accentColor: Color(0xFF0EA5E9),
-    description: 'Stempel kebersihan area + Jam + Lokasi',
-  ),
-  TimemarkTemplateSpec(
-    id: 'report_kunjungan',
-    name: 'Report Kunjungan',
-    badge: 'Visit',
-    accentColor: Color(0xFFEAB308),
-    description: 'Badge kuning Visit + Jam + Tanggal & Lokasi',
-  ),
-  TimemarkTemplateSpec(
-    id: 'catatan_proyek',
-    name: 'Catatan Proyek',
-    badge: 'Proyek',
-    accentColor: Color(0xFF1D4ED8),
-    description: 'Tabel rapi: Petugas, Kegiatan, Waktu & Lokasi',
-  ),
-  TimemarkTemplateSpec(
-    id: 'catatan_kerja',
-    name: 'Catatan Kerja',
-    badge: 'Kerja',
-    accentColor: Color(0xFFEA580C),
-    description: 'Kartu oranye Catatan Kerja: Proyek, Inspeksi, Lokasi',
-  ),
-  TimemarkTemplateSpec(
-    id: 'sederhana',
-    name: 'Gaya Sederhana',
-    badge: 'Minimalis',
-    accentColor: Color(0xFF10B981),
-    description: 'Satu baris ringkas: | Tanggal & Jam + Lokasi',
+    id: 'serah_terima',
+    name: 'Serah Terima',
+    defaultTitle: 'Serah Terima',
+    icon: Icons.assignment_turned_in_outlined,
+    accentColor: Color(0xFF8B5CF6),
+    description: 'Header Serah Terima + Waktu, Alamat & Catatan',
   ),
 ];
 
-enum TimemarkBottomMode { laporan, video, foto, absensi, daftarPeriksa }
+const List<Color> kWatermarkFontColors = [
+  Colors.white,
+  Color(0xFF0F172A),
+  Color(0xFFFACC15),
+  Color(0xFF38BDF8),
+  Color(0xFF34D399),
+  Color(0xFFF87171),
+];
+
+class CameraAspectOption {
+  final String id;
+  final String label;
+  final double? ratio; // width / height, null = Full
+
+  const CameraAspectOption(this.id, this.label, this.ratio);
+}
+
+const List<CameraAspectOption> kCameraAspectOptions = [
+  CameraAspectOption('4:3', '4:3', 3 / 4),
+  CameraAspectOption('16:9', '16:9', 9 / 16),
+  CameraAspectOption('1:1', '1:1', 1.0),
+  CameraAspectOption('full', 'Full', null),
+];
+
+enum TimemarkBottomMode { foto, video }
 
 class CameraStampScreen extends StatefulWidget {
   const CameraStampScreen({super.key});
@@ -120,19 +155,68 @@ class CameraStampScreen extends StatefulWidget {
 class _CameraStampScreenState extends State<CameraStampScreen>
     with WidgetsBindingObserver {
   final GlobalKey _stampBoundaryKey = GlobalKey();
+  final GlobalKey _watermarkOnlyBoundaryKey = GlobalKey();
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final ImagePicker _picker = ImagePicker();
+  static const MethodChannel _videoWatermarkChannel =
+      MethodChannel('id.tim.grid_and_timemark/video_watermark');
+  ImageProvider? _capturedFreezeProvider;
+  final Map<String, Uint8List?> _videoThumbCache = {};
+
+  bool _isVideoPath(String path) {
+    final lower = path.toLowerCase();
+    return lower.endsWith('.mp4') || lower.endsWith('.mov');
+  }
+
+  String get _codeLabel =>
+      _bottomMode == TimemarkBottomMode.video ? 'Kode Video' : 'Kode Foto';
+
+  Future<Uint8List?> _getVideoThumbnail(String videoPath) async {
+    if (_videoThumbCache.containsKey(videoPath)) {
+      return _videoThumbCache[videoPath];
+    }
+    if (!Platform.isAndroid) return null;
+    try {
+      final bytes = await _videoWatermarkChannel.invokeMethod<Uint8List>(
+        'getVideoThumbnail',
+        {'videoPath': videoPath},
+      );
+      _videoThumbCache[videoPath] = bytes;
+      return bytes;
+    } catch (_) {
+      _videoThumbCache[videoPath] = null;
+      return null;
+    }
+  }
+
+  Future<void> _openVideoFile(String videoPath) async {
+    try {
+      await _videoWatermarkChannel.invokeMethod('openVideo', {
+        'videoPath': videoPath,
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal memutar video: $e')),
+      );
+    }
+  }
 
   CameraController? _cameraController;
   int _selectedCameraIndex = 0;
   FlashMode _flashMode = FlashMode.off;
   bool _showFlashBar = false;
+  bool _showRatioBar = false;
+  String _aspectRatioId = 'full';
 
   Timer? _clockTimer;
   DateTime _now = DateTime.now();
 
   // Zoom state dinamis mengikuti hardware kamera bawaan HP (Ultrawide 0.5x/0.6x, 1x, 2x, Tele 3x/5x/10x..maxZoom)
   double _currentZoom = 1.0;
+  final ValueNotifier<double> _zoomNotifier = ValueNotifier<double>(1.0);
+  bool _isApplyingHardwareZoom = false;
+  double? _pendingHardwareZoom;
   double _baseScaleZoom = 1.0;
   double _minAvailableZoom = 1.0;
   double _maxAvailableZoom = 8.0;
@@ -140,11 +224,23 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   int? _ultrawideCameraIndex;
   int _primaryBackCameraIndex = 0;
   bool _isUsingSecondaryUltrawideLens = false;
-  bool _showZoomRuler = false;
+  bool _showZoomWheel = false;
+  Timer? _zoomWheelAutoHideTimer;
+  DateTime? _lastViewfinderTapTime;
+  bool _showShutterFlash = false;
+  bool _isRecordingVideo = false;
+  int _recordingSeconds = 0;
+  Timer? _recordingTimer;
 
-  // Template & 15 Toggle Komponen Watermark (Persis Video Timemark)
-  String _activeTemplateId = 'waktu_lokasi';
-  Color _accentColor = const Color(0xFFF59E0B);
+  // Template & Komponen Watermark (Simpel gaya Truth Camera)
+  String _activeTemplateId = 'catatan_lapangan';
+  Color _accentColor = const Color(0xFF14B8A6);
+  bool _showSubject = false;
+  String _subjectText = '';
+  bool _showDate = true;
+  double _watermarkOpacity = 1.0;
+  double _watermarkScale = 1.0;
+  Color _watermarkFontColor = Colors.white;
 
   // Semua isian identitas dikosongkan: sepenuhnya diisi oleh pengguna.
   // Aplikasi hanya menyediakan data nyata: waktu, lokasi, peta, ketinggian, kode foto.
@@ -160,7 +256,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   bool _showAddress = true;
   String _addressText = 'Mencari lokasi GPS...';
   bool _showMiniMap = false;
-  bool _showCoordinates = false;
+  bool _showCoordinates = true;
   String _coordinatesText = 'Menunggu sinyal GPS...';
   double? _lat;
   double? _lon;
@@ -170,14 +266,14 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   String _styledNoteText = '';
   bool _showTag = false;
   String _tagText = '';
-  bool _showVerifyCode = false;
+  bool _showVerifyCode = true;
   bool _showCustomNotes = false;
   final List<TimemarkNoteItem> _customNotes = [];
   String _nextPhotoCode = PhotoCodeService.generateCode();
 
   // Pengaturan Kamera
   bool _showGrid3x3 = false;
-  bool _showSideVerifyCode = false;
+  bool _showSideVerifyCode = true;
   final int _timerSeconds = 0; // 0, 3, 5, 10
 
   TimemarkBottomMode _bottomMode = TimemarkBottomMode.foto;
@@ -191,16 +287,120 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     WidgetsBinding.instance.addObserver(this);
     _loadSettings();
     _startLiveClock();
+    _enableVolumeDownShutter();
+    _requestInitialPermissionsAndInit();
+  }
+
+  void _enableVolumeDownShutter() {
+    if (!Platform.isAndroid) return;
+    _videoWatermarkChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onVolumeDownShutter' && mounted) {
+        _captureAndStampPhoto();
+      }
+    });
+    _videoWatermarkChannel
+        .invokeMethod('setVolumeShutterEnabled', {'enabled': true})
+        .catchError((_) {});
+  }
+
+  void _disableVolumeDownShutter() {
+    if (!Platform.isAndroid) return;
+    _videoWatermarkChannel.setMethodCallHandler(null);
+    _videoWatermarkChannel
+        .invokeMethod('setVolumeShutterEnabled', {'enabled': false})
+        .catchError((_) {});
+  }
+
+  /// Langsung meminta izin Kamera, Lokasi GPS, dan Penyimpanan/Media saat masuk
+  /// mode Foto Mark agar GPS & album Foto Lokal langsung aktif tanpa nyangkut.
+  Future<void> _requestInitialPermissionsAndInit() async {
+    try {
+      await [
+        Permission.camera,
+        Permission.locationWhenInUse,
+        Permission.photos,
+        Permission.videos,
+        Permission.storage,
+      ].request();
+    } catch (_) {}
+    if (!mounted) return;
     _initCamera(_selectedCameraIndex);
     _refreshLiveGpsLocation();
+    _loadLocalAlbumPhotos();
+  }
+
+  /// Memindai folder album lokal "Grid & TimeMark" (Foto & Video) agar tombol
+  /// "Foto Lokal" langsung menampilkan thumbnail & riwayat jepretan/rekaman terbaru.
+  Future<void> _loadLocalAlbumPhotos() async {
+    try {
+      const candidates = [
+        '/storage/emulated/0/Pictures/Grid & TimeMark',
+        '/storage/emulated/0/Movies/Grid & TimeMark',
+        '/storage/emulated/0/DCIM/Grid & TimeMark',
+      ];
+      final found = <File>[];
+      for (final dirPath in candidates) {
+        final dir = Directory(dirPath);
+        if (await dir.exists()) {
+          await for (final entity in dir.list(followLinks: false)) {
+            if (entity is File) {
+              final lower = entity.path.toLowerCase();
+              if (lower.endsWith('.png') ||
+                  lower.endsWith('.jpg') ||
+                  lower.endsWith('.jpeg') ||
+                  lower.endsWith('.webp') ||
+                  lower.endsWith('.mp4') ||
+                  lower.endsWith('.mov')) {
+                found.add(entity);
+              }
+            }
+          }
+        }
+      }
+      if (found.isEmpty || !mounted) return;
+      found.sort((a, b) =>
+          b.statSync().modified.compareTo(a.statSync().modified));
+      final merged = <String>[
+        ..._capturedStampedPaths.where((p) => File(p).existsSync()),
+      ];
+      for (final f in found.take(60)) {
+        if (!merged.contains(f.path)) {
+          merged.add(f.path);
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _capturedStampedPaths
+          ..clear()
+          ..addAll(merged);
+      });
+    } catch (_) {
+      // Abaikan jika izin penyimpanan belum diberikan atau di platform non-Android
+    }
   }
 
   Future<void> _loadSettings() async {
     final s = await AppSettingsService.loadTimemarkSettings();
     if (!mounted) return;
+    final validTemplateIds = {'none', ...kTimemarkTemplates.map((t) => t.id)};
     setState(() {
-      _activeTemplateId = s.activeTemplateId;
+      _activeTemplateId = validTemplateIds.contains(s.activeTemplateId)
+          ? s.activeTemplateId
+          : 'catatan_lapangan';
       _accentColor = Color(s.accentColorValue);
+      _showSubject = s.showSubject;
+      _subjectText = s.subjectText;
+      _showDate = s.showDate;
+      _watermarkOpacity = s.watermarkOpacity;
+      _watermarkScale = s.watermarkScale;
+      _watermarkFontColor = Color(s.watermarkFontColorValue);
+      _aspectRatioId = s.aspectRatioId;
+      if (s.lastCapturedPath != null &&
+          s.lastCapturedPath!.isNotEmpty &&
+          File(s.lastCapturedPath!).existsSync() &&
+          !_capturedStampedPaths.contains(s.lastCapturedPath)) {
+        _capturedStampedPaths.add(s.lastCapturedPath!);
+      }
       _showLogo = s.showLogo;
       if (s.logoPath != null && File(s.logoPath!).existsSync()) {
         _logoFile = File(s.logoPath!);
@@ -267,14 +467,27 @@ class _CameraStampScreenState extends State<CameraStampScreen>
       showGrid3x3: _showGrid3x3,
       showSideVerifyCode: _showSideVerifyCode,
       bottomModeName: _bottomMode.name,
+      showSubject: _showSubject,
+      subjectText: _subjectText,
+      showDate: _showDate,
+      watermarkOpacity: _watermarkOpacity,
+      watermarkScale: _watermarkScale,
+      watermarkFontColorValue: _watermarkFontColor.toARGB32(),
+      aspectRatioId: _aspectRatioId,
+      lastCapturedPath:
+          _capturedStampedPaths.isNotEmpty ? _capturedStampedPaths.first : null,
     ));
   }
 
   @override
   void dispose() {
+    _disableVolumeDownShutter();
     _saveSettings();
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
+    _zoomWheelAutoHideTimer?.cancel();
+    _recordingTimer?.cancel();
+    _zoomNotifier.dispose();
     _cameraController?.dispose();
     super.dispose();
   }
@@ -327,30 +540,65 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     }
 
     final description = globalCameras[cameraIndex % globalCameras.length];
-    CameraController controller = CameraController(
-      description,
+    final wantAudio = _bottomMode == TimemarkBottomMode.video;
+
+    // Pilih resolusi tertinggi yang didukung sensor HP (Max / 4K / Full HD 1080p),
+    // dengan fallback bertahap otomatis bila HP tertentu tidak mendukung preset tinggi.
+    // Untuk mode Video, coba aktifkan audio terlebih dulu lalu fallback tanpa audio jika izin mic ditolak.
+    const presetsToTry = [
+      ResolutionPreset.veryHigh,
       ResolutionPreset.high,
-      enableAudio: false,
-      imageFormatGroup: ImageFormatGroup.jpeg,
-    );
+      ResolutionPreset.medium,
+    ];
+    const photoPresetsToTry = [
+      ResolutionPreset.max,
+      ResolutionPreset.ultraHigh,
+      ResolutionPreset.veryHigh,
+      ResolutionPreset.high,
+      ResolutionPreset.medium,
+    ];
 
-    _cameraController = controller;
-
+    CameraController? controller;
     try {
-      try {
-        await controller.initialize();
-      } catch (_) {
-        // Fallback otomatis ke ResolutionPreset.medium untuk HP jadul/kentang
-        await controller.dispose();
-        controller = CameraController(
+      final list = wantAudio ? presetsToTry : photoPresetsToTry;
+      for (final preset in list) {
+        final candidate = CameraController(
           description,
-          ResolutionPreset.medium,
-          enableAudio: false,
+          preset,
+          enableAudio: wantAudio,
           imageFormatGroup: ImageFormatGroup.jpeg,
         );
-        _cameraController = controller;
-        await controller.initialize();
+        try {
+          await candidate.initialize();
+          controller = candidate;
+          break;
+        } catch (_) {
+          await candidate.dispose();
+          if (wantAudio) {
+            // Fallback tanpa audio jika izin mikrofon ditolak user
+            final silentCandidate = CameraController(
+              description,
+              preset,
+              enableAudio: false,
+              imageFormatGroup: ImageFormatGroup.jpeg,
+            );
+            try {
+              await silentCandidate.initialize();
+              controller = silentCandidate;
+              break;
+            } catch (_) {
+              await silentCandidate.dispose();
+            }
+          }
+        }
       }
+
+      if (controller == null) {
+        debugPrint('Gagal inisialisasi kamera pada semua preset resolusi.');
+        return;
+      }
+
+      _cameraController = controller;
       await controller.setFlashMode(_flashMode);
 
       // Baca batas zoom asli dari hardware kamera bawaan HP
@@ -363,6 +611,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
       final initialZoom = (targetZoom ?? 1.0).clamp(hwMinZoom, _maxAvailableZoom);
       await controller.setZoomLevel(initialZoom);
       _currentZoom = _isUsingSecondaryUltrawideLens ? 0.6 : initialZoom;
+      _zoomNotifier.value = _currentZoom;
 
       if (mounted) setState(() {});
     } catch (e) {
@@ -377,52 +626,37 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         CameraLensDirection.front;
   }
 
-  /// Menghasilkan daftar preset zoom sesuai kemampuan hardware kamera HP
-  /// (Ultrawide 0.5x/0.6x jika didukung, 1x, 2x, Telephoto 3x/5x/10x, hingga Max Zoom HP)
-  List<double> _getHardwareZoomPresets() {
-    final presets = <double>[];
-
-    // 1. Ultrawide (jika minZoom < 1.0 dari CameraX/iOS, atau ada lensa belakang ke-2 saat kamera belakang aktif)
-    if (_minAvailableZoom < 0.95 && !_isFrontCameraActive) {
-      final uw = double.parse(_minAvailableZoom.toStringAsFixed(1));
-      presets.add(uw);
-    } else if (_hasUltrawideBackLens && !_isFrontCameraActive) {
-      presets.add(0.6);
+  double get _effectiveMinZoom {
+    if (!_isFrontCameraActive) {
+      if (_minAvailableZoom < 0.95) {
+        return double.parse(_minAvailableZoom.toStringAsFixed(1));
+      }
+      if (_hasUltrawideBackLens) return 0.6;
     }
-
-    // 2. Lensa Utama 1.0x
-    presets.add(1.0);
-
-    // Khusus Kamera Depan: hanya sediakan 1.0x dan 2.0x (selfie tidak memiliki telephoto panjang)
-    if (_isFrontCameraActive) {
-      if (_maxAvailableZoom >= 2.0) presets.add(2.0);
-      return presets.reversed.toList();
-    }
-
-    // 3. Lensa 2x / Telephoto / Periskop / Max Zoom sesuai kemampuan sensor HP belakang
-    if (_maxAvailableZoom >= 2.0) presets.add(2.0);
-    if (_maxAvailableZoom >= 3.0 && _maxAvailableZoom < 15.0) presets.add(3.0);
-    if (_maxAvailableZoom >= 5.0) presets.add(5.0);
-    if (_maxAvailableZoom >= 10.0) presets.add(10.0);
-
-    final roundedMax = _maxAvailableZoom.floorToDouble();
-    if (roundedMax > 2.0 && !presets.contains(roundedMax)) {
-      presets.add(roundedMax);
-    }
-
-    return presets.reversed.toList(); // Urut dari besar (atas) ke kecil (bawah)
+    return _minAvailableZoom;
   }
 
-  String _formatZoomChip(double z) {
-    if (z < 1.0) {
-      // Contoh: 0.5 -> ".5", 0.6 -> ".6"
-      final dec = ((z * 10).round() % 10);
-      return '.$dec';
+  void _openZoomWheel() {
+    _zoomWheelAutoHideTimer?.cancel();
+    if (!_showZoomWheel) {
+      setState(() => _showZoomWheel = true);
     }
-    if (z == z.roundToDouble()) {
-      return '${z.toInt()}';
+  }
+
+  void _scheduleZoomWheelAutoHide() {
+    _zoomWheelAutoHideTimer?.cancel();
+    _zoomWheelAutoHideTimer = Timer(const Duration(milliseconds: 2200), () {
+      if (mounted && _showZoomWheel) {
+        setState(() => _showZoomWheel = false);
+      }
+    });
+  }
+
+  void _closeZoomWheel() {
+    _zoomWheelAutoHideTimer?.cancel();
+    if (_showZoomWheel) {
+      setState(() => _showZoomWheel = false);
     }
-    return z.toStringAsFixed(1);
   }
 
   Future<void> _refreshLiveGpsLocation() async {
@@ -451,7 +685,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     }
   }
 
-  Future<void> _setCameraZoom(double zoom) async {
+  Future<void> _setCameraZoom(double zoom, {bool keepWheelOpen = false}) async {
     final controller = _cameraController;
 
     // Jika HP memisahkan lensa Ultrawide sebagai kamera belakang ke-2 (bukan via minZoom < 1.0)
@@ -464,10 +698,12 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         _selectedCameraIndex = _ultrawideCameraIndex!;
         await _initCamera(_selectedCameraIndex, targetZoom: 1.0);
       }
-      setState(() {
-        _currentZoom = zoom;
-        _showZoomRuler = false;
-      });
+      if (!mounted) return;
+      _currentZoom = zoom;
+      _zoomNotifier.value = zoom;
+      if (!keepWheelOpen && _showZoomWheel) {
+        setState(() => _showZoomWheel = false);
+      }
       return;
     }
 
@@ -476,22 +712,47 @@ class _CameraStampScreenState extends State<CameraStampScreen>
       _isUsingSecondaryUltrawideLens = false;
       _selectedCameraIndex = _primaryBackCameraIndex;
       await _initCamera(_selectedCameraIndex, targetZoom: zoom);
-      setState(() {
-        _currentZoom = zoom;
-        _showZoomRuler = false;
-      });
+      if (!mounted) return;
+      _currentZoom = zoom;
+      _zoomNotifier.value = zoom;
+      if (!keepWheelOpen && _showZoomWheel) {
+        setState(() => _showZoomWheel = false);
+      }
       return;
     }
 
     final clamped = zoom.clamp(_minAvailableZoom, _maxAvailableZoom);
-    setState(() {
-      _currentZoom = clamped;
-      _showZoomRuler = false;
-    });
+    _currentZoom = clamped;
+    // Update ValueNotifier tanpa rebuild seluruh layar kamera (mulus 60 FPS di HP mid-range)
+    _zoomNotifier.value = clamped;
+    if (!keepWheelOpen && _showZoomWheel) {
+      setState(() => _showZoomWheel = false);
+    }
+
     if (controller != null && controller.value.isInitialized) {
-      try {
-        await controller.setZoomLevel(clamped);
-      } catch (_) {}
+      _pendingHardwareZoom = clamped;
+      _pumpHardwareZoom();
+    }
+  }
+
+  /// Sistem antrean "latest-wins" untuk hardware zoom agar CameraX/MediaTek tidak
+  /// kebanjiran ratusan request setZoomLevel per detik saat roda digulir cepat.
+  Future<void> _pumpHardwareZoom() async {
+    if (_isApplyingHardwareZoom) return;
+    _isApplyingHardwareZoom = true;
+    try {
+      while (_pendingHardwareZoom != null && mounted) {
+        final target = _pendingHardwareZoom!;
+        _pendingHardwareZoom = null;
+        final controller = _cameraController;
+        if (controller != null && controller.value.isInitialized) {
+          try {
+            await controller.setZoomLevel(target);
+          } catch (_) {}
+        }
+      }
+    } finally {
+      _isApplyingHardwareZoom = false;
     }
   }
 
@@ -541,16 +802,175 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     });
   }
 
-  Future<void> _captureAndStampPhoto() async {
-    if (_isProcessingCapture) return;
-    if (_bottomMode == TimemarkBottomMode.video) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Mode Video belum tersedia (Alpha). Gunakan mode Foto.'),
-        ),
-      );
+  String _formatRecordingDuration(int totalSeconds) {
+    final m = (totalSeconds ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  Future<void> _toggleVideoRecording() async {
+    final controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Kamera belum siap untuk merekam video.')),
+        );
+      }
       return;
     }
+
+    if (_isRecordingVideo) {
+      // Hentikan rekaman, bakar overlay TimeMark ke MP4 lewat GPU Media3, lalu simpan ke galeri
+      _recordingTimer?.cancel();
+      try {
+        // Ambil PNG transparan overlay TimeMark tepat sebelum menghentikan rekaman
+        String? wmPngPath;
+        if (_activeTemplateId != 'none' || _showSideVerifyCode) {
+          try {
+            final ui.Image wmImage =
+                await ImageExportService.captureBoundaryImage(
+              boundaryKey: _watermarkOnlyBoundaryKey,
+              pixelRatio: 2.5,
+            );
+            final ByteData? wmBytes =
+                await wmImage.toByteData(format: ui.ImageByteFormat.png);
+            wmImage.dispose();
+            if (wmBytes != null) {
+              final tempDir = await getTemporaryDirectory();
+              final wmFile = File(
+                  '${tempDir.path}/timemark_wm_${DateTime.now().millisecondsSinceEpoch}.png');
+              await wmFile.writeAsBytes(wmBytes.buffer.asUint8List(),
+                  flush: true);
+              wmPngPath = wmFile.path;
+            }
+          } catch (_) {
+            wmPngPath = null;
+          }
+        }
+
+        final XFile videoFile = await controller.stopVideoRecording();
+        if (mounted) {
+          setState(() {
+            _isRecordingVideo = false;
+            _recordingSeconds = 0;
+          });
+        }
+
+        String finalVideoPath = videoFile.path;
+        bool hasStampedWatermark = false;
+
+        if (wmPngPath != null && Platform.isAndroid) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).clearSnackBars();
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Menambahkan TimeMark ke video...'),
+                duration: Duration(seconds: 6),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+          try {
+            final tempDir = await getTemporaryDirectory();
+            final outPath =
+                '${tempDir.path}/VideoMark_${DateTime.now().millisecondsSinceEpoch}.mp4';
+            final stamped = await _videoWatermarkChannel.invokeMethod<String>(
+              'burnWatermark',
+              {
+                'inputPath': videoFile.path,
+                'watermarkPath': wmPngPath,
+                'outputPath': outPath,
+              },
+            );
+            if (stamped != null && File(stamped).existsSync()) {
+              finalVideoPath = stamped;
+              hasStampedWatermark = true;
+            }
+          } catch (e) {
+            debugPrint('Fallback video tanpa watermark: $e');
+          }
+        }
+
+        final hasAccess = await Gal.hasAccess(toAlbum: true);
+        if (!hasAccess) {
+          await Gal.requestAccess(toAlbum: true);
+        }
+        await Gal.putVideo(finalVideoPath, album: 'Grid & TimeMark');
+
+        // Catat kode video ke riwayat lokal & langsung masukkan ke daftar Foto Lokal
+        final videoCode = _nextPhotoCode;
+        final videoTime = DateTime.now();
+        try {
+          await PhotoCodeService.save(PhotoRecord(
+            code: videoCode,
+            capturedAt: videoTime,
+            latitude: _lat,
+            longitude: _lon,
+            address: _addressText,
+            fileSha256: await PhotoCodeService.sha256OfFile(finalVideoPath),
+          ));
+        } catch (_) {}
+
+        if (!mounted) return;
+        setState(() {
+          _capturedStampedPaths.insert(0, finalVideoPath);
+          _nextPhotoCode = PhotoCodeService.generateCode();
+        });
+        _saveSettings();
+
+        ScaffoldMessenger.of(context).clearSnackBars();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(hasStampedWatermark
+                ? 'Video TimeMark berhasil disimpan ke Galeri!'
+                : 'Video berhasil disimpan ke Galeri!'),
+            duration: const Duration(milliseconds: 1800),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _isRecordingVideo = false;
+          _recordingSeconds = 0;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal menyimpan video: $e')),
+        );
+      }
+      return;
+    }
+
+    // Mulai merekam video
+    try {
+      await controller.startVideoRecording();
+      if (!mounted) return;
+      setState(() {
+        _isRecordingVideo = true;
+        _recordingSeconds = 0;
+        _showZoomWheel = false;
+      });
+      _recordingTimer?.cancel();
+      _recordingTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted && _isRecordingVideo) {
+          setState(() => _recordingSeconds++);
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal memulai rekaman video: $e')),
+      );
+    }
+  }
+
+  Future<void> _captureAndStampPhoto() async {
+    if (_bottomMode == TimemarkBottomMode.video) {
+      await _toggleVideoRecording();
+      return;
+    }
+    if (_isProcessingCapture) return;
+
     // Bekukan waktu, lokasi, dan kode TEPAT saat shutter ditekan agar yang
     // tercetak di foto sama persis dengan yang tersimpan di riwayat.
     final shutterTime = DateTime.now();
@@ -558,9 +978,16 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     final shutterLat = _lat;
     final shutterLon = _lon;
     final shutterAddress = _addressText;
+
     setState(() {
       _isProcessingCapture = true;
       _now = shutterTime;
+      _showShutterFlash = true;
+    });
+    Future.delayed(const Duration(milliseconds: 95), () {
+      if (mounted && _showShutterFlash) {
+        setState(() => _showShutterFlash = false);
+      }
     });
 
     try {
@@ -573,19 +1000,89 @@ class _CameraStampScreenState extends State<CameraStampScreen>
           controller != null &&
           controller.value.isInitialized) {
         final XFile rawShot = await controller.takePicture();
+        if (!mounted) return;
+        // Pre-decode foto ke cache GPU SEBELUM menukar CameraPreview agar
+        // RepaintBoundary.toImage() 100% tergambar (tidak pernah blank/hitam).
+        final provider = ResizeImage(FileImage(File(rawShot.path)), width: 2048);
+        await precacheImage(provider, context);
+        if (!mounted) return;
         setState(() {
-          _pickedGalleryBackground = File(rawShot.path);
+          _capturedFreezeProvider = provider;
         });
       }
 
-      // Beri waktu peta mini memuat tile sebelum diambil gambarnya
-      await Future.delayed(Duration(milliseconds: _showMiniMap ? 900 : 150));
+      // Tunggu frame hasil freeze benar-benar ter-render sebelum ambil snapshot
+      await WidgetsBinding.instance.endOfFrame;
+      if (_showMiniMap) {
+        await Future.delayed(const Duration(milliseconds: 350));
+      } else {
+        await Future.delayed(const Duration(milliseconds: 40));
+      }
 
-      final String savedPath = await ImageExportService.captureAndSaveToGallery(
+      // Fase 1: Ambil snapshot GPU super cepat (~100ms), lalu SEGERA cairkan kamera!
+      final ui.Image snapshot = await ImageExportService.captureBoundaryImage(
         boundaryKey: _stampBoundaryKey,
-        filePrefix: 'FotoMark',
-        pixelRatio: 3.0,
       );
+
+      if (mounted) {
+        setState(() {
+          _capturedFreezeProvider = null;
+          _pickedGalleryBackground = null;
+          _isProcessingCapture = false;
+          _nextPhotoCode = PhotoCodeService.generateCode();
+        });
+      }
+
+      // Fase 2: Encode PNG + simpan ke Galeri + catat riwayat di background (tanpa freeze kamera!)
+      unawaited(_finalizePhotoSaveInBackground(
+        snapshot: snapshot,
+        shutterCode: shutterCode,
+        shutterTime: shutterTime,
+        shutterLat: shutterLat,
+        shutterLon: shutterLon,
+        shutterAddress: shutterAddress,
+      ));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _capturedFreezeProvider = null;
+        _pickedGalleryBackground = null;
+        _isProcessingCapture = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengambil foto: $e')),
+      );
+    }
+  }
+
+  Future<void> _finalizePhotoSaveInBackground({
+    required ui.Image snapshot,
+    required String shutterCode,
+    required DateTime shutterTime,
+    required double? shutterLat,
+    required double? shutterLon,
+    required String shutterAddress,
+  }) async {
+    try {
+      final String savedPath = await ImageExportService.saveUiImageToGallery(
+        image: snapshot,
+        filePrefix: 'FotoMark',
+      );
+
+      if (mounted) {
+        setState(() {
+          _capturedStampedPaths.insert(0, savedPath);
+        });
+        _saveSettings();
+        ScaffoldMessenger.of(context).clearSnackBars();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Foto tersimpan di Galeri'),
+            duration: Duration(milliseconds: 1100),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
 
       // Catat ke riwayat lokal (kode unik per foto + hash berkas)
       try {
@@ -597,56 +1094,73 @@ class _CameraStampScreenState extends State<CameraStampScreen>
           address: shutterAddress,
           fileSha256: await PhotoCodeService.sha256OfFile(savedPath),
         ));
-      } catch (_) {
-        // Riwayat gagal tersimpan tidak boleh menggagalkan foto
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _capturedStampedPaths.insert(0, savedPath);
-        _pickedGalleryBackground = null;
-        _nextPhotoCode = PhotoCodeService.generateCode();
-      });
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            _bottomMode == TimemarkBottomMode.absensi
-                ? 'Absen Masuk berhasil disimpan ke Galeri!'
-                : 'Foto Timestamp berhasil disimpan ke Galeri!',
-          ),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      } catch (_) {}
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal menyimpan foto: $e')),
       );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isProcessingCapture = false;
-        });
-      }
     }
   }
+
+  bool get _isDark => Theme.of(context).brightness == Brightness.dark;
+  Color get _surfaceBg => _isDark ? const Color(0xFF0F172A) : Colors.white;
+  Color get _barBg => _isDark ? const Color(0xFF111827) : const Color(0xFFF8FAFC);
+  Color get _cardBg => _isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9);
+  Color get _borderCol =>
+      _isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
+  Color get _textPrimary =>
+      _isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+  Color get _textSecondary =>
+      _isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+  ThemeData get _sheetTheme => _isDark
+      ? ThemeData.dark(useMaterial3: true)
+      : ThemeData.light(useMaterial3: true);
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       key: _scaffoldKey,
-      backgroundColor: Colors.white,
+      backgroundColor: _surfaceBg,
       drawer: _buildLeftDrawer(context),
       body: SafeArea(
         child: Column(
           children: [
             _buildTopBar(context),
             if (_showFlashBar) _buildFlashDropdownBar(),
+            if (_showRatioBar) _buildRatioDropdownBar(),
             Expanded(
-              child: _bottomMode == TimemarkBottomMode.daftarPeriksa
-                  ? _buildChecklistView()
-                  : _buildViewfinderStack(),
+              child: _buildViewfinderStack(),
+            ),
+            // Baris Pill Zoom Horizontal Dinamis (Hold -> Muncul Roda Zoom Melengkung)
+            Container(
+              width: double.infinity,
+              color: Colors.black,
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              alignment: Alignment.center,
+              child: ValueListenableBuilder<double>(
+                valueListenable: _zoomNotifier,
+                builder: (_, zoomVal, __) {
+                  return CameraZoomPresetBar(
+                    currentZoom: zoomVal,
+                    minZoom: _effectiveMinZoom,
+                    maxZoom: _maxAvailableZoom,
+                    presets: buildHardwareZoomPresets(
+                      minZoom: _minAvailableZoom,
+                      maxZoom: _maxAvailableZoom,
+                      isFrontCamera: _isFrontCameraActive,
+                      hasUltrawideBackLens: _hasUltrawideBackLens,
+                    ),
+                    isWheelOpen: _showZoomWheel,
+                    onZoomChanged: (z) {
+                      _setCameraZoom(z, keepWheelOpen: _showZoomWheel);
+                      if (_showZoomWheel) _scheduleZoomWheelAutoHide();
+                    },
+                    onWheelOpen: _openZoomWheel,
+                    onWheelInteractionEnd: _scheduleZoomWheelAutoHide,
+                  );
+                },
+              ),
             ),
             _buildBottomControlPanel(context),
           ],
@@ -655,15 +1169,23 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     );
   }
 
+  CameraAspectOption get _activeAspectOption {
+    for (final opt in kCameraAspectOptions) {
+      if (opt.id == _aspectRatioId) return opt;
+    }
+    return kCameraAspectOptions.last;
+  }
+
   // ===========================================================================
-  // TOP BAR PUTIH PERSIS TIMEMARK (00:01)
+  // TOP BAR ADAPTIF LIGHT / DARK MODE (MENU | FLASH | RASIO | GPS | SWITCH CAMERA)
   // ===========================================================================
   Widget _buildTopBar(BuildContext context) {
+    final ratioOpt = _activeAspectOption;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+      decoration: BoxDecoration(
+        color: _surfaceBg,
+        border: Border(bottom: BorderSide(color: _borderCol)),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -672,14 +1194,13 @@ class _CameraStampScreenState extends State<CameraStampScreen>
             children: [
               IconButton(
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.arrow_back_ios_new_rounded,
-                    size: 19, color: Color(0xFF1E293B)),
+                icon: Icon(Icons.arrow_back_ios_new_rounded,
+                    size: 19, color: _textPrimary),
                 onPressed: () => Navigator.pop(context),
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.menu_rounded,
-                    size: 22, color: Color(0xFF1E293B)),
+                icon: Icon(Icons.menu_rounded, size: 22, color: _textPrimary),
                 onPressed: () => _scaffoldKey.currentState?.openDrawer(),
               ),
               IconButton(
@@ -689,35 +1210,42 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                       ? Icons.flash_off_rounded
                       : Icons.flash_on_rounded,
                   size: 20,
-                  color: const Color(0xFF1E293B),
+                  color: _textPrimary,
                 ),
-                onPressed: () => setState(() => _showFlashBar = !_showFlashBar),
+                onPressed: () => setState(() {
+                  _showFlashBar = !_showFlashBar;
+                  if (_showFlashBar) _showRatioBar = false;
+                }),
               ),
             ],
           ),
-          // Pill Tengah: Verifikasi Foto
+          // Tombol Rasio (4:3, 16:9, 1:1, Full — persis Truth Camera 00:44)
           GestureDetector(
-            onTap: _openVerifySheet,
+            key: const ValueKey('camera_ratio_btn'),
+            onTap: () => setState(() {
+              _showRatioBar = !_showRatioBar;
+              if (_showRatioBar) _showFlashBar = false;
+            }),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: const Color(0xFFF1F5F9),
-                borderRadius: BorderRadius.circular(99),
+                color: _showRatioBar
+                    ? const Color(0xFF14B8A6).withValues(alpha: 0.2)
+                    : _cardBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: _showRatioBar ? const Color(0xFF14B8A6) : _borderCol,
+                ),
               ),
-              child: const Row(
-                children: [
-                  Icon(Icons.verified_outlined,
-                      size: 14, color: Color(0xFF334155)),
-                  SizedBox(width: 4),
-                  Text(
-                    'Verifikasi',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF334155),
-                    ),
-                  ),
-                ],
+              child: Text(
+                ratioOpt.label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  color: _showRatioBar
+                      ? const Color(0xFF14B8A6)
+                      : _textPrimary,
+                ),
               ),
             ),
           ),
@@ -758,8 +1286,8 @@ class _CameraStampScreenState extends State<CameraStampScreen>
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.cameraswitch_outlined,
-                    size: 21, color: Color(0xFF1E293B)),
+                icon: Icon(Icons.cameraswitch_outlined,
+                    size: 21, color: _textPrimary),
                 onPressed: _switchCamera,
               ),
             ],
@@ -769,10 +1297,54 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     );
   }
 
+  Widget _buildRatioDropdownBar() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+      color: _barBg,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: kCameraAspectOptions.map((opt) {
+          final selected = _aspectRatioId == opt.id;
+          return GestureDetector(
+            onTap: () {
+              setState(() {
+                _aspectRatioId = opt.id;
+                _showRatioBar = false;
+              });
+              _saveSettings();
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+              decoration: BoxDecoration(
+                color: selected
+                    ? const Color(0xFF14B8A6).withValues(alpha: 0.2)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: selected
+                      ? const Color(0xFF14B8A6)
+                      : Colors.transparent,
+                ),
+              ),
+              child: Text(
+                opt.label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: selected ? const Color(0xFF14B8A6) : _textSecondary,
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
   Widget _buildFlashDropdownBar() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-      color: const Color(0xFFF8FAFC),
+      color: _barBg,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
@@ -788,6 +1360,8 @@ class _CameraStampScreenState extends State<CameraStampScreen>
 
   Widget _buildFlashOption(FlashMode mode, String label, IconData icon) {
     final selected = _flashMode == mode;
+    final activeColor =
+        _isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309);
     return GestureDetector(
       onTap: () async {
         setState(() {
@@ -799,25 +1373,23 @@ class _CameraStampScreenState extends State<CameraStampScreen>
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
-          color: selected ? const Color(0xFFFEF3C7) : Colors.transparent,
+          color: selected
+              ? (_isDark
+                  ? const Color(0xFFFBBF24).withValues(alpha: 0.18)
+                  : const Color(0xFFFEF3C7))
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(8),
         ),
         child: Row(
           children: [
-            Icon(icon,
-                size: 15,
-                color: selected
-                    ? const Color(0xFFB45309)
-                    : const Color(0xFF475569)),
+            Icon(icon, size: 15, color: selected ? activeColor : _textSecondary),
             const SizedBox(width: 4),
             Text(
               label,
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
-                color: selected
-                    ? const Color(0xFFB45309)
-                    : const Color(0xFF475569),
+                color: selected ? activeColor : _textSecondary,
               ),
             ),
           ],
@@ -827,28 +1399,34 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   }
 
   // ===========================================================================
-  // VIEWFINDER UTAMA + FLOATING ZOOM / EDIT CEPAT / ALAMAT + OVERLAY WATERMARK
+  // VIEWFINDER UTAMA + FLOATING EDIT CEPAT / ALAMAT + RODA ZOOM + OVERLAY WATERMARK
   // ===========================================================================
   Widget _buildViewfinderStack() {
-    final hwPresets = _getHardwareZoomPresets();
-    final hasUltrawide = _minAvailableZoom < 0.95 ||
-        (_hasUltrawideBackLens && !_isFrontCameraActive);
-    final uwValue = _minAvailableZoom < 0.95
-        ? double.parse(_minAvailableZoom.toStringAsFixed(1))
-        : 0.6;
-
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      // Double-tap layar viewfinder untuk membalik kamera Depan <-> Belakang
-      onDoubleTap: _switchCamera,
+      onTap: () {
+        if (_showZoomWheel) {
+          _closeZoomWheel();
+          return;
+        }
+        // Double-tap layar viewfinder (tanpa delay arena gesture) untuk balik kamera
+        final now = DateTime.now();
+        if (_lastViewfinderTapTime != null &&
+            now.difference(_lastViewfinderTapTime!).inMilliseconds < 300) {
+          _lastViewfinderTapTime = null;
+          if (!_isRecordingVideo) _switchCamera();
+        } else {
+          _lastViewfinderTapTime = now;
+        }
+      },
       onScaleStart: (_) {
         _baseScaleZoom = _currentZoom;
       },
       onScaleUpdate: (details) {
         if ((details.scale - 1.0).abs() > 0.02) {
           final nextZ = (_baseScaleZoom * details.scale)
-              .clamp(_minAvailableZoom, _maxAvailableZoom);
-          _setCameraZoom(nextZ);
+              .clamp(_effectiveMinZoom, _maxAvailableZoom);
+          _setCameraZoom(nextZ, keepWheelOpen: _showZoomWheel);
         }
       },
       child: Container(
@@ -856,48 +1434,200 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // Area yang di-capture ke Galeri (Foto + Watermark)
+            // Area yang di-capture ke Galeri (Foto + Watermark, mengikuti rasio pilihan)
+            Center(
+              child: _activeAspectOption.ratio != null
+                  ? AspectRatio(
+                      aspectRatio: _activeAspectOption.ratio!,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          _buildCaptureBoundaryContent(),
+                          if (_showGrid3x3) _buildGrid3x3Lines(),
+                        ],
+                      ),
+                    )
+                  : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _buildCaptureBoundaryContent(),
+                        if (_showGrid3x3) _buildGrid3x3Lines(),
+                      ],
+                    ),
+            ),
+
+            // Indikator REC saat merekam video
+            if (_isRecordingVideo)
+              Positioned(
+                top: 12,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                          color: const Color(0xFFEF4444).withValues(alpha: 0.8)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFEF4444),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Text(
+                          _formatRecordingDuration(_recordingSeconds),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+            // Efek kilatan shutter cepat saat jepret
+            if (_showShutterFlash)
+              IgnorePointer(
+                child: Container(
+                  color: Colors.white.withValues(alpha: 0.55),
+                ),
+              ),
+
+            // Tombol Floating Kanan: Edit Tanda Air + Alamat Terdekat
+            if (!_showZoomWheel && !_isRecordingVideo)
+              Positioned(
+                right: 10,
+                bottom: 12,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Tombol Edit Tanda Air (disamakan dengan ketuk watermark)
+                    _buildRightFloatingIconButton(
+                      icon: Icons.edit_note_rounded,
+                      tooltip: 'Edit Tanda Air',
+                      onTap: () => _openEditTemplateSheet(context),
+                    ),
+                    const SizedBox(height: 10),
+                    // Tombol Pilih Alamat Terdekat (Ikon Pin Lokasi)
+                    _buildRightFloatingIconButton(
+                      icon: Icons.location_on_outlined,
+                      tooltip: 'Alamat Terdekat',
+                      onTap: () => _openAddressPickerSheet(context),
+                    ),
+                  ],
+                ),
+              ),
+
+            // Roda Zoom Melengkung (Arc Dial) yang muncul saat pill zoom di-hold
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                ignoring: !_showZoomWheel,
+                child: AnimatedOpacity(
+                  opacity: _showZoomWheel ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 160),
+                  child: AnimatedSlide(
+                    offset: _showZoomWheel ? Offset.zero : const Offset(0, 0.25),
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: ValueListenableBuilder<double>(
+                      valueListenable: _zoomNotifier,
+                      builder: (_, zoomVal, __) {
+                        return CameraZoomArcOverlay(
+                          currentZoom: zoomVal,
+                          minZoom: _effectiveMinZoom,
+                          maxZoom: _maxAvailableZoom,
+                          onZoomChanged: (z) {
+                            _setCameraZoom(z, keepWheelOpen: true);
+                          },
+                          onInteractionStart: () {
+                            _zoomWheelAutoHideTimer?.cancel();
+                          },
+                          onInteractionEnd: _scheduleZoomWheelAutoHide,
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCaptureBoundaryContent() {
+    final isCentered = _activeTemplateId == 'watermark_tengah';
+    return ClipRect(
+      child: RepaintBoundary(
+        key: _stampBoundaryKey,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _buildCameraPreviewOrBackground(),
+            // Lapisan overlay transparan (dipisah dengan RepaintBoundary agar bisa
+            // langsung dibakar ke video MP4 lewat Media3 Transformer).
             RepaintBoundary(
-              key: _stampBoundaryKey,
+              key: _watermarkOnlyBoundaryKey,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  _buildCameraPreviewOrBackground(),
-                  // Gradient bawah halus
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    height: 210,
-                    child: IgnorePointer(
-                      child: Container(
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [Colors.transparent, Colors.black87],
+                  // Gradient bawah halus agar teks watermark selalu tajam terbaca
+                  if (_activeTemplateId != 'none')
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 200,
+                      child: IgnorePointer(
+                        child: Container(
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Colors.transparent, Colors.black54],
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  // Mini Map di Pojok Kiri Atas (peta nyata, hanya jika diaktifkan pengguna)
-                  if (_showMiniMap)
+                  // Mini Map di Pojok Kiri Atas (peta nyata, hanya jika diaktifkan)
+                  if (_showMiniMap && _activeTemplateId != 'none')
                     Positioned(
                       top: 12,
                       left: 12,
                       child: _buildMiniMapOverlay(),
                     ),
-                  // Overlay Watermark di Kiri Bawah (Ketuk -> Edit Template)
-                  Positioned(
-                    left: 12,
-                    right: 58,
-                    bottom: 12,
-                    child: GestureDetector(
-                      onTap: () => _openEditTemplateSheet(context),
-                      child: _buildLiveWatermarkContent(),
+                  // Overlay Watermark (Ketuk -> Edit Tanda Air)
+                  if (_activeTemplateId != 'none')
+                    Positioned(
+                      left: isCentered ? 16 : 14,
+                      right: isCentered ? 16 : 58,
+                      bottom: isCentered ? 18 : 14,
+                      child: GestureDetector(
+                        onTap: () => _openEditTemplateSheet(context),
+                        child: isCentered
+                            ? Center(child: _buildLiveWatermarkContent())
+                            : _buildLiveWatermarkContent(),
+                      ),
                     ),
-                  ),
                   // Kode Foto Samping Vertikal (kode nyata, unik per foto)
                   if (_showSideVerifyCode)
                     Positioned(
@@ -910,7 +1640,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                               horizontal: 6, vertical: 2),
                           color: Colors.black45,
                           child: Text(
-                            'Kode Foto: $_nextPhotoCode',
+                            '$_codeLabel: $_nextPhotoCode',
                             style: const TextStyle(
                               fontSize: 9,
                               fontFamily: 'monospace',
@@ -923,143 +1653,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                 ],
               ),
             ),
-
-            // Garis Bantu Grid Potret 3x3
-            if (_showGrid3x3) _buildGrid3x3Lines(),
-
-            // Tombol Floating Kanan: Zoom Dinamis Sesuai Kamera Bawaan HP + Edit Cepat + Alamat
-            Positioned(
-              right: 10,
-              bottom: 12,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_showZoomRuler)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: Colors.white24),
-                      ),
-                      child: Column(
-                        children: hwPresets.map((z) {
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 3),
-                            child: InkWell(
-                              onTap: () => _setCameraZoom(z),
-                              child: CircleAvatar(
-                                radius: 15,
-                                backgroundColor: Colors.black54,
-                                child: Text(
-                                  '${z >= 10 ? z.toInt() : z}x',
-                                  style: const TextStyle(
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w800,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
-                    ),
-                  // Stack Zoom Ringkas Mengikuti Kemampuan Lensa HP (Tele/2x, 1.0x, & Ultrawide .5/.6 jika ada)
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.black45,
-                      borderRadius: BorderRadius.circular(99),
-                      border: Border.all(color: Colors.white24),
-                    ),
-                    child: Column(
-                      children: [
-                        if (!_isFrontCameraActive && _maxAvailableZoom >= 5.0) ...[
-                          _buildSmallZoomCircle('5', 5.0),
-                          const SizedBox(height: 4),
-                        ],
-                        if (_maxAvailableZoom >= 2.0) ...[
-                          _buildSmallZoomCircle('2', 2.0),
-                          const SizedBox(height: 4),
-                        ],
-                        GestureDetector(
-                          onTap: () =>
-                              setState(() => _showZoomRuler = !_showZoomRuler),
-                          onDoubleTap: () => _setCameraZoom(1.0),
-                          child: Container(
-                            width: 32,
-                            height: 32,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: Colors.black87,
-                              border:
-                                  Border.all(color: Colors.white, width: 1.4),
-                            ),
-                            child: Text(
-                              '${_currentZoom >= 10 ? _currentZoom.toInt() : _currentZoom.toStringAsFixed(1)}x',
-                              style: const TextStyle(
-                                fontSize: 9,
-                                fontWeight: FontWeight.w900,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ),
-                        if (hasUltrawide) ...[
-                          const SizedBox(height: 4),
-                          _buildSmallZoomCircle(
-                            _formatZoomChip(uwValue),
-                            uwValue,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  // Tombol Edit Cepat (Ikon Kotak Pensil persis 00:06 part 2)
-                  _buildRightFloatingIconButton(
-                    icon: Icons.edit_note_rounded,
-                    tooltip: 'Edit Cepat',
-                    onTap: () => _openQuickEditSheet(context),
-                  ),
-                  const SizedBox(height: 10),
-                  // Tombol Pilih Alamat Terdekat (Ikon Pin Lokasi persis 00:10 part 2)
-                  _buildRightFloatingIconButton(
-                    icon: Icons.location_on_outlined,
-                    tooltip: 'Alamat Terdekat',
-                    onTap: () => _openAddressPickerSheet(context),
-                  ),
-                ],
-              ),
-            ),
           ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSmallZoomCircle(String label, double zoom) {
-    return GestureDetector(
-      onTap: () => _setCameraZoom(zoom),
-      child: Container(
-        width: 26,
-        height: 26,
-        alignment: Alignment.center,
-        decoration: const BoxDecoration(
-          shape: BoxShape.circle,
-          color: Colors.black38,
-        ),
-        child: Text(
-          label,
-          style: const TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            color: Colors.white,
-          ),
         ),
       ),
     );
@@ -1086,16 +1680,44 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   }
 
   Widget _buildCameraPreviewOrBackground() {
+    if (_capturedFreezeProvider != null) {
+      return Image(
+        image: _capturedFreezeProvider!,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.high,
+      );
+    }
     if (_pickedGalleryBackground != null) {
       return Image.file(
         _pickedGalleryBackground!,
         fit: BoxFit.cover,
-        cacheWidth: 1280,
-        filterQuality: FilterQuality.medium,
+        cacheWidth: 2048,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.high,
       );
     }
     final controller = _cameraController;
     if (controller != null && controller.value.isInitialized) {
+      final previewSize = controller.value.previewSize;
+      if (previewSize != null &&
+          previewSize.width > 0 &&
+          previewSize.height > 0) {
+        // Sensor kamera di mode portrait melaporkan dimensi landscape (width > height),
+        // sehingga dimensi portrait aslinya adalah (min, max) agar proporsi 100% asli (anti gepeng).
+        final portraitW = math.min(previewSize.width, previewSize.height);
+        final portraitH = math.max(previewSize.width, previewSize.height);
+        return ClipRect(
+          child: FittedBox(
+            fit: BoxFit.cover,
+            child: SizedBox(
+              width: portraitW,
+              height: portraitH,
+              child: CameraPreview(controller),
+            ),
+          ),
+        );
+      }
       return CameraPreview(controller);
     }
     return Container(
@@ -1206,12 +1828,48 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   }
 
   // ===========================================================================
-  // RENDER WATERMARK LIVE SESUAI TEMPLAT & 15 TOGGLE (00:01 - 00:35)
+  // RENDER WATERMARK LIVE (GAYA SIMPEL TRUTH CAMERA)
   // ===========================================================================
-  Widget _buildLiveWatermarkContent() {
+  TimemarkTemplateSpec? get _activeTemplateSpec {
+    if (_activeTemplateId == 'none') return null;
+    for (final t in kTimemarkTemplates) {
+      if (t.id == _activeTemplateId) return t;
+    }
+    return kTimemarkTemplates.first;
+  }
+
+  String get _effectiveSubjectText {
+    if (_subjectText.trim().isNotEmpty) return _subjectText.trim();
+    return _activeTemplateSpec?.defaultTitle ?? '';
+  }
+
+  Widget _buildLiveWatermarkContent({bool forPreview = false}) {
+    if (_activeTemplateId == 'none') {
+      return const SizedBox.shrink();
+    }
+
     final hhmm = DateFormat('HH:mm', 'id_ID').format(_now);
-    final dateLong = DateFormat('dd MMMM yyyy', 'id_ID').format(_now);
+    final dateShort = DateFormat('EEE, dd MMM yyyy', 'id_ID').format(_now);
+    final dateOnly = DateFormat('dd MMM yyyy', 'id_ID').format(_now);
     final dayName = DateFormat('EEEE', 'id_ID').format(_now);
+    final scale = (forPreview ? 0.92 : 1.0) * _watermarkScale;
+    final fc = _watermarkFontColor;
+    final shadowColor = fc.computeLuminance() > 0.5
+        ? Colors.black.withValues(alpha: 0.8)
+        : Colors.white.withValues(alpha: 0.65);
+
+    final shadows = [
+      Shadow(color: shadowColor, blurRadius: 4, offset: const Offset(0, 1)),
+    ];
+
+    TextStyle bodyStyle({double size = 12.0, FontWeight weight = FontWeight.w600}) =>
+        TextStyle(
+          fontSize: size * scale,
+          height: 1.32,
+          fontWeight: weight,
+          color: fc,
+          shadows: shadows,
+        );
 
     final pills = <String>[
       if (_showOfficerName && _officerName.isNotEmpty) _officerName,
@@ -1219,13 +1877,218 @@ class _CameraStampScreenState extends State<CameraStampScreen>
       if (_showBusinessCard && _businessCardRole.isNotEmpty) _businessCardRole,
     ];
 
-    return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.white54, width: 1),
-      ),
-      child: Column(
+    final isCentered = _activeTemplateId == 'watermark_tengah';
+    final isCardStyle = _activeTemplateId == 'patroli' ||
+        _activeTemplateId == 'inspeksi' ||
+        _activeTemplateId == 'lanskap' ||
+        _activeTemplateId == 'serah_terima';
+    final spec = _activeTemplateSpec;
+    final subject = _effectiveSubjectText;
+    final showSubjectLine =
+        (_showSubject || (_activeTemplateId != 'catatan_lapangan' && _activeTemplateId != 'watermark_tengah')) &&
+            subject.isNotEmpty;
+
+    Widget content;
+
+    if (isCentered) {
+      // Gaya Watermark Tengah (persis 01:35 di video: jam besar di tengah + tanggal + lokasi)
+      content = Column(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_showLogo && _logoFile != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: Image.file(
+                  _logoFile!,
+                  height: 26 * scale,
+                  fit: BoxFit.contain,
+                  cacheHeight: 120,
+                ),
+              ),
+            ),
+          if (showSubjectLine)
+            Text(
+              subject,
+              textAlign: TextAlign.center,
+              style: bodyStyle(size: 14, weight: FontWeight.w800),
+            ),
+          if (_showTime)
+            Text(
+              hhmm,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 40 * scale,
+                fontWeight: FontWeight.w700,
+                color: fc,
+                height: 1.05,
+                letterSpacing: 1.0,
+                shadows: shadows,
+              ),
+            ),
+          if (_showDate)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                '$dateOnly  •  $dayName',
+                textAlign: TextAlign.center,
+                style: bodyStyle(size: 12, weight: FontWeight.w700),
+              ),
+            ),
+          if (_showAddress)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.location_on_outlined,
+                      size: 13 * scale, color: fc),
+                  const SizedBox(width: 3),
+                  Flexible(
+                    child: Text(
+                      _addressText,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: bodyStyle(size: 11, weight: FontWeight.w500),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (_showCoordinates)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                _coordinatesText,
+                textAlign: TextAlign.center,
+                style: bodyStyle(size: 10, weight: FontWeight.w500),
+              ),
+            ),
+          if (_showVerifyCode)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                '$_codeLabel: $_nextPhotoCode',
+                style: bodyStyle(size: 9.5, weight: FontWeight.w600),
+              ),
+            ),
+        ],
+      );
+    } else if (isCardStyle && spec != null) {
+      // Gaya Kartu Kerja (Patroli, Inspeksi, Lanskap & Kebersihan, Serah Terima — persis 01:12-01:15)
+      Widget infoRow(IconData icon, String label, String value) {
+        return Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(icon, size: 12 * scale, color: fc.withValues(alpha: 0.9)),
+              ),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  '$label: $value',
+                  style: bodyStyle(size: 11.2, weight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+        );
+      }
+
+      content = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.42),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_showLogo && _logoFile != null) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: Image.file(
+                      _logoFile!,
+                      height: 22 * scale,
+                      fit: BoxFit.contain,
+                      cacheHeight: 120,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Icon(spec.icon, size: 20 * scale, color: spec.accentColor),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    subject.isNotEmpty ? subject : spec.name,
+                    style: bodyStyle(size: 16, weight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Container(
+              height: 1,
+              color: fc.withValues(alpha: 0.35),
+            ),
+            if (_showTime || _showDate)
+              infoRow(
+                Icons.access_time_rounded,
+                'Waktu',
+                [
+                  if (_showDate) dateShort,
+                  if (_showTime) hhmm,
+                ].join(' '),
+              ),
+            if (_showAddress)
+              infoRow(Icons.location_on_outlined, 'Lokasi', _addressText),
+            if (_showCoordinates)
+              infoRow(Icons.my_location_rounded, 'Koordinat', _coordinatesText),
+            if (_showAltitude && _altitudeText.isNotEmpty)
+              infoRow(Icons.terrain_rounded, 'Ketinggian', _altitudeText),
+            if (_showOfficerName && _officerName.isNotEmpty)
+              infoRow(Icons.person_outline_rounded, 'Petugas', _officerName),
+            if (_showCompany && _companyName.isNotEmpty)
+              infoRow(Icons.business_outlined, 'Tim/Perusahaan', _companyName),
+            if (_showBusinessCard && _businessCardRole.isNotEmpty)
+              infoRow(Icons.badge_outlined, 'Jabatan', _businessCardRole),
+            if (_showStyledNote && _styledNoteText.isNotEmpty)
+              infoRow(Icons.sticky_note_2_outlined, 'Catatan', _styledNoteText),
+            if (_showCustomNotes && _customNotes.isNotEmpty)
+              ..._customNotes.map(
+                (n) => infoRow(
+                  Icons.notes_rounded,
+                  n.title.isEmpty ? 'Catatan' : n.title,
+                  n.content,
+                ),
+              ),
+            if (_showTag && _tagText.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  _tagText,
+                  style: bodyStyle(size: 10.5, weight: FontWeight.w700)
+                      .copyWith(color: const Color(0xFF6EE7B7)),
+                ),
+              ),
+            if (_showVerifyCode)
+              infoRow(Icons.verified_outlined, _codeLabel, _nextPhotoCode),
+          ],
+        ),
+      );
+    } else {
+      // Gaya Simpel Bersih (Catatan Lapangan, Absen Masuk, Absen Pulang — persis 00:00 & 01:36)
+      content = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1236,359 +2099,599 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                 borderRadius: BorderRadius.circular(4),
                 child: Image.file(
                   _logoFile!,
-                  height: 28,
+                  height: 26 * scale,
                   fit: BoxFit.contain,
                   cacheHeight: 120,
                 ),
               ),
             ),
-
-          // Baris Jam & Tanggal sesuai Template
-          if (_showTime)
-            if (_activeTemplateId == 'e_absensi' ||
-                _activeTemplateId == 'bersih' ||
-                _activeTemplateId == 'report_kunjungan') ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: 4),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.white, width: 1),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 2),
-                      color: _accentColor,
-                      child: Text(
-                        _activeTemplateId == 'bersih'
-                            ? 'Bersih ✨'
-                            : (_activeTemplateId == 'report_kunjungan'
-                                ? 'Visit'
-                                : 'Absensi'),
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.black,
-                        ),
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 2),
-                      color: Colors.white,
-                      child: Text(
-                        hhmm,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.black,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Text(
-                '$dayName, $dateLong',
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: Colors.white,
-                ),
-              ),
-            ] else ...[
-              // Default "Waktu & Lokasi" (00:01 part 1: Jam 34px + Garis Vertikal + Tanggal & Hari)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    hhmm,
-                    style: const TextStyle(
-                      fontSize: 34,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
-                      height: 1.0,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Container(
-                    width: 3,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: _accentColor,
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        dateLong,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
-                      ),
-                      Text(
-                        dayName,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
+          if (showSubjectLine) ...[
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (spec != null &&
+                    (_activeTemplateId == 'absen_masuk' ||
+                        _activeTemplateId == 'absen_pulang')) ...[
+                  Icon(spec.icon, size: 22 * scale, color: spec.accentColor),
+                  const SizedBox(width: 6),
                 ],
-              ),
-            ],
-
-          if (_showAddress) ...[
+                Flexible(
+                  child: Text(
+                    subject,
+                    style: bodyStyle(size: 22, weight: FontWeight.w800),
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 4),
-            Text(
-              _addressText,
-              style: const TextStyle(
-                fontSize: 11,
-                height: 1.3,
-                fontWeight: FontWeight.w500,
-                color: Colors.white,
-              ),
-            ),
-          ],
-
-          if (_showCoordinates)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                _coordinatesText,
-                style: const TextStyle(
-                  fontSize: 10,
-                  fontFamily: 'monospace',
-                  color: Colors.white70,
-                ),
-              ),
-            ),
-
-          if (_showAltitude && _altitudeText.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                'Ketinggian $_altitudeText',
-                style: const TextStyle(fontSize: 10, color: Colors.white70),
-              ),
-            ),
-
-          if (_showStyledNote && _styledNoteText.isNotEmpty)
             Container(
-              margin: const EdgeInsets.only(top: 4),
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFBBF24),
-                borderRadius: BorderRadius.circular(4),
-              ),
+              height: 1.4,
+              width: 220,
+              color: (spec?.accentColor ?? fc).withValues(alpha: 0.65),
+            ),
+            const SizedBox(height: 5),
+          ],
+          if (_showTime)
+            Text('Waktu: $hhmm', style: bodyStyle(size: 12.2)),
+          if (_showDate)
+            Text('Tanggal: $dateShort', style: bodyStyle(size: 12.2)),
+          if (_showAddress)
+            Text('Lokasi: $_addressText', style: bodyStyle(size: 11.8)),
+          if (_showCoordinates)
+            Text(
+              'Koordinat: $_coordinatesText',
+              style: bodyStyle(size: 11.2, weight: FontWeight.w500),
+            ),
+          if (_showAltitude && _altitudeText.isNotEmpty)
+            Text(
+              'Ketinggian: $_altitudeText',
+              style: bodyStyle(size: 11.2, weight: FontWeight.w500),
+            ),
+          if (_showStyledNote && _styledNoteText.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
               child: Text(
-                _styledNoteText,
-                style: const TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                  color: Colors.black,
-                ),
+                'Catatan: $_styledNoteText',
+                style: bodyStyle(size: 11.5, weight: FontWeight.w700),
               ),
             ),
-
           if (_showCustomNotes && _customNotes.isNotEmpty)
             ..._customNotes.map(
-              (n) => Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Text(
-                  '${n.title}: ${n.content}',
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white,
-                  ),
-                ),
+              (n) => Text(
+                '${n.title.isEmpty ? 'Catatan' : n.title}: ${n.content}',
+                style: bodyStyle(size: 11.5),
               ),
             ),
-
           if (_showTag && _tagText.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 2),
               child: Text(
                 _tagText,
-                style: const TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF6EE7B7),
-                ),
+                style: bodyStyle(size: 11, weight: FontWeight.w700)
+                    .copyWith(color: const Color(0xFF6EE7B7)),
               ),
             ),
-
-          if (pills.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              children: pills
-                  .map(
-                    (p) => Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: Colors.white24,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        p,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  )
-                  .toList(),
-            ),
-          ],
-
-          if (_showVerifyCode)
+          if (pills.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 4),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: pills
+                    .map(
+                      (p) => Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black38,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          p,
+                          style: bodyStyle(size: 11, weight: FontWeight.w700),
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+          if (_showVerifyCode)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Icon(Icons.check_circle_rounded,
                       size: 12, color: Color(0xFF34D399)),
                   const SizedBox(width: 4),
-                  Text(
-                    'Kode Foto: $_nextPhotoCode',
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.white,
+                  Flexible(
+                    child: Text(
+                      '$_codeLabel: $_nextPhotoCode',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: bodyStyle(size: 10.5, weight: FontWeight.w600),
                     ),
                   ),
                 ],
               ),
             ),
         ],
-      ),
+      );
+    }
+
+    return Opacity(
+      opacity: _watermarkOpacity.clamp(0.2, 1.0),
+      child: content,
     );
   }
 
   // ===========================================================================
-  // PANEL KONTROL BAWAH (FOTO LOKAL | SHUTTER | TEMPLAT + 5 MODE BAWAH)
+  // PANEL KONTROL BAWAH (ALBUM LAST-CAPTURE PREVIEW | SHUTTER | TEMPLAT + FOTO/VIDEO)
   // ===========================================================================
+  File? get _latestCapturedFile {
+    for (final p in _capturedStampedPaths) {
+      final f = File(p);
+      if (f.existsSync()) return f;
+    }
+    return null;
+  }
+
+  void _openLastCapturePreview(BuildContext context) {
+    final validPaths =
+        _capturedStampedPaths.where((p) => File(p).existsSync()).toList();
+    if (validPaths.isEmpty) {
+      _pickPhotoFromGallery();
+      return;
+    }
+
+    int currentIndex = 0;
+    final pageCtrl = PageController();
+    showDialog(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.96),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            if (validPaths.isEmpty) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (Navigator.canPop(ctx)) Navigator.pop(ctx);
+              });
+              return const SizedBox.shrink();
+            }
+            final safeIdx = currentIndex.clamp(0, validPaths.length - 1);
+            final currentPath = validPaths[safeIdx];
+
+            return Scaffold(
+              backgroundColor: _surfaceBg,
+              appBar: AppBar(
+                backgroundColor: _surfaceBg,
+                foregroundColor: _textPrimary,
+                elevation: 0,
+                leading: IconButton(
+                  icon: Icon(Icons.close_rounded, color: _textPrimary),
+                  onPressed: () => Navigator.pop(ctx),
+                ),
+                centerTitle: true,
+                title: GestureDetector(
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openVerifySheet();
+                  },
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF14B8A6).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.verified_user_outlined,
+                            size: 14, color: Color(0xFF14B8A6)),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Verifikasi (${safeIdx + 1}/${validPaths.length})',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF14B8A6),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              body: PageView.builder(
+                controller: pageCtrl,
+                itemCount: validPaths.length,
+                onPageChanged: (idx) => setDialogState(() => currentIndex = idx),
+                itemBuilder: (_, idx) {
+                  final itemPath = validPaths[idx];
+                  if (_isVideoPath(itemPath)) {
+                    return GestureDetector(
+                      onTap: () => _openVideoFile(itemPath),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          FutureBuilder<Uint8List?>(
+                            future: _getVideoThumbnail(itemPath),
+                            builder: (_, snap) {
+                              final bytes = snap.data;
+                              if (bytes != null) {
+                                return Center(
+                                  child: Image.memory(
+                                    bytes,
+                                    fit: BoxFit.contain,
+                                  ),
+                                );
+                              }
+                              return const Center(
+                                child: Icon(Icons.videocam_rounded,
+                                    size: 56, color: Colors.white54),
+                              );
+                            },
+                          ),
+                          Center(
+                            child: Container(
+                              width: 68,
+                              height: 68,
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.65),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                    color: Colors.white, width: 2.5),
+                              ),
+                              child: const Icon(
+                                Icons.play_arrow_rounded,
+                                size: 42,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            bottom: 18,
+                            left: 0,
+                            right: 0,
+                            child: Center(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.65),
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: const Text(
+                                  'Ketuk untuk putar video',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+                  return InteractiveViewer(
+                    minScale: 0.8,
+                    maxScale: 4.5,
+                    child: Center(
+                      child: Image.file(
+                        File(itemPath),
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                  );
+                },
+              ),
+              bottomNavigationBar: SafeArea(
+                top: false,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: _surfaceBg,
+                    border: Border(top: BorderSide(color: _borderCol)),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      if (_isVideoPath(currentPath))
+                        InkWell(
+                          onTap: () => _openVideoFile(currentPath),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.play_circle_outline_rounded,
+                                  color: _textPrimary, size: 22),
+                              const SizedBox(height: 3),
+                              Text('Putar',
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      color: _textPrimary,
+                                      fontWeight: FontWeight.w600)),
+                            ],
+                          ),
+                        )
+                      else
+                        InkWell(
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            setState(() {
+                              _pickedGalleryBackground = File(currentPath);
+                            });
+                          },
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.camera_alt_outlined,
+                                  color: _textPrimary, size: 22),
+                              const SizedBox(height: 3),
+                              Text('Pakai',
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      color: _textPrimary,
+                                      fontWeight: FontWeight.w600)),
+                            ],
+                          ),
+                        ),
+                      InkWell(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _pickPhotoFromGallery();
+                        },
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.photo_library_outlined,
+                                color: _textPrimary, size: 22),
+                            const SizedBox(height: 3),
+                            Text('Galeri HP',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: _textPrimary,
+                                    fontWeight: FontWeight.w600)),
+                          ],
+                        ),
+                      ),
+                      InkWell(
+                        onTap: () async {
+                          try {
+                            final f = File(currentPath);
+                            if (await f.exists()) await f.delete();
+                          } catch (_) {}
+                          setState(() {
+                            _capturedStampedPaths.remove(currentPath);
+                          });
+                          setDialogState(() {
+                            validPaths.removeAt(safeIdx);
+                            if (currentIndex >= validPaths.length &&
+                                validPaths.isNotEmpty) {
+                              currentIndex = validPaths.length - 1;
+                            }
+                          });
+                          _saveSettings();
+                        },
+                        child: const Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.delete_outline_rounded,
+                                color: Color(0xFFEF4444), size: 22),
+                            SizedBox(height: 3),
+                            Text('Hapus',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0xFFEF4444),
+                                    fontWeight: FontWeight.w600)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    ).whenComplete(pageCtrl.dispose);
+  }
+
   Widget _buildBottomControlPanel(BuildContext context) {
+    final latestFile = _latestCapturedFile;
+
     return Container(
-      color: Colors.white,
+      color: _surfaceBg,
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Baris Foto Lokal | Shutter | Templat
+          // Baris Album (Preview Last Capture) | Shutter | Templat
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              // Foto Lokal
+              // Album + Thumbnail Last Capture langsung terlihat tanpa buka album
               GestureDetector(
-                onTap: _pickPhotoFromGallery,
+                key: const ValueKey('camera_album_preview_btn'),
+                onTap: () => _openLastCapturePreview(context),
+                onLongPress: _pickPhotoFromGallery,
                 child: Column(
                   children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFCBD5E1)),
-                      ),
-                      child: const Icon(Icons.photo_library_outlined,
-                          color: Color(0xFF334155), size: 20),
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: _cardBg,
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: latestFile != null
+                                  ? const Color(0xFF14B8A6)
+                                  : _borderCol,
+                              width: latestFile != null ? 2 : 1,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: latestFile != null
+                              ? (_isVideoPath(latestFile.path)
+                                  ? Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        FutureBuilder<Uint8List?>(
+                                          future:
+                                              _getVideoThumbnail(latestFile.path),
+                                          builder: (_, snap) {
+                                            final bytes = snap.data;
+                                            if (bytes != null) {
+                                              return Image.memory(
+                                                bytes,
+                                                fit: BoxFit.cover,
+                                              );
+                                            }
+                                            return Icon(
+                                              Icons.videocam_rounded,
+                                              color: _textPrimary,
+                                              size: 20,
+                                            );
+                                          },
+                                        ),
+                                        Center(
+                                          child: Container(
+                                            padding: const EdgeInsets.all(2),
+                                            decoration: BoxDecoration(
+                                              color: Colors.black
+                                                  .withValues(alpha: 0.6),
+                                              shape: BoxShape.circle,
+                                            ),
+                                            child: const Icon(
+                                              Icons.play_arrow_rounded,
+                                              color: Colors.white,
+                                              size: 16,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Image.file(
+                                      latestFile,
+                                      fit: BoxFit.cover,
+                                      cacheWidth: 160,
+                                      errorBuilder: (_, __, ___) => Icon(
+                                        Icons.photo_library_outlined,
+                                        color: _textPrimary,
+                                        size: 20,
+                                      ),
+                                    ))
+                              : Icon(
+                                  Icons.photo_library_outlined,
+                                  color: _textPrimary,
+                                  size: 21,
+                                ),
+                        ),
+                        if (_capturedStampedPaths.length > 1)
+                          Positioned(
+                            right: -5,
+                            top: -5,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF14B8A6),
+                                borderRadius: BorderRadius.circular(99),
+                                border:
+                                    Border.all(color: _surfaceBg, width: 1.5),
+                              ),
+                              child: Text(
+                                '${_capturedStampedPaths.length}',
+                                style: const TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
-                    const SizedBox(height: 2),
-                    const Text(
+                    const SizedBox(height: 3),
+                    Text(
                       'Foto Lokal',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: Color(0xFF334155),
+                        color: _textPrimary,
                       ),
                     ),
                   ],
                 ),
               ),
 
-              // Tombol Shutter Bulat atau Pill Hijau Absen Masuk
-              if (_bottomMode == TimemarkBottomMode.absensi)
-                ElevatedButton.icon(
-                  onPressed: _captureAndStampPhoto,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF10B981),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 28, vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(99),
+              // Tombol Shutter Bulat (Teal untuk Foto, Merah untuk Video, Kotak saat Merekam)
+              GestureDetector(
+                onTap: _captureAndStampPhoto,
+                child: Container(
+                  width: 68,
+                  height: 68,
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: _bottomMode == TimemarkBottomMode.video
+                          ? (_isRecordingVideo
+                              ? const Color(0xFFEF4444)
+                              : _textPrimary)
+                          : const Color(0xFF14B8A6),
+                      width: 3.5,
                     ),
                   ),
-                  icon: const Icon(Icons.camera_alt_rounded, size: 18),
-                  label: const Text(
-                    'Absen Masuk',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
-                  ),
-                )
-              else
-                GestureDetector(
-                  onTap: _captureAndStampPhoto,
-                  child: Container(
-                    width: 66,
-                    height: 66,
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border:
-                          Border.all(color: const Color(0xFF0F172A), width: 5),
-                    ),
-                    child: Container(
+                  child: Center(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      width: _isRecordingVideo ? 26 : 54,
+                      height: _isRecordingVideo ? 26 : 54,
                       decoration: BoxDecoration(
-                        shape: BoxShape.circle,
+                        borderRadius: BorderRadius.circular(
+                            _isRecordingVideo ? 7 : 27),
                         color: _bottomMode == TimemarkBottomMode.video
                             ? const Color(0xFFDC2626)
-                            : Colors.white,
+                            : const Color(0xFF14B8A6),
                       ),
                     ),
                   ),
                 ),
+              ),
 
               // Templat
               GestureDetector(
+                key: const ValueKey('camera_template_btn'),
                 onTap: () => _openTemplateGallerySheet(context),
                 child: Column(
                   children: [
                     Container(
-                      width: 40,
-                      height: 40,
+                      width: 44,
+                      height: 44,
                       decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFCBD5E1)),
+                        color: _cardBg,
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(color: _borderCol),
                       ),
-                      child: const Icon(Icons.description_outlined,
-                          color: Color(0xFF334155), size: 20),
+                      child: Icon(Icons.grid_view_rounded,
+                          color: _textPrimary, size: 21),
                     ),
-                    const SizedBox(height: 2),
-                    const Text(
+                    const SizedBox(height: 3),
+                    Text(
                       'Templat',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: Color(0xFF334155),
+                        color: _textPrimary,
                       ),
                     ),
                   ],
@@ -1598,16 +2701,13 @@ class _CameraStampScreenState extends State<CameraStampScreen>
           ),
 
           const SizedBox(height: 8),
-          // 5 Tab Mode Bawah: Laporan | Video | Foto | Absensi | DaftarPeriksa
+          // 2 Tab Mode Bawah: Foto | Video
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              _buildBottomModeTab(TimemarkBottomMode.laporan, 'Laporan'),
-              _buildBottomModeTab(TimemarkBottomMode.video, 'Video'),
               _buildBottomModeTab(TimemarkBottomMode.foto, 'Foto'),
-              _buildBottomModeTab(TimemarkBottomMode.absensi, 'Absensi'),
-              _buildBottomModeTab(
-                  TimemarkBottomMode.daftarPeriksa, 'DaftarPeriksa'),
+              const SizedBox(width: 28),
+              _buildBottomModeTab(TimemarkBottomMode.video, 'Video'),
             ],
           ),
         ],
@@ -1618,13 +2718,19 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   Widget _buildBottomModeTab(TimemarkBottomMode mode, String label) {
     final active = _bottomMode == mode;
     return GestureDetector(
-      onTap: () { setState(() => _bottomMode = mode); _saveSettings(); },
+      onTap: () {
+        if (_isRecordingVideo || _bottomMode == mode) return;
+        setState(() => _bottomMode = mode);
+        _saveSettings();
+        // Re-inisialisasi kamera agar mode Video punya izin audio & preset video optimal
+        _initCamera(_selectedCameraIndex, targetZoom: _currentZoom);
+      },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
           border: Border(
             bottom: BorderSide(
-              color: active ? const Color(0xFF0F172A) : Colors.transparent,
+              color: active ? _textPrimary : Colors.transparent,
               width: 2,
             ),
           ),
@@ -1632,60 +2738,21 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 13,
             fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-            color: active ? const Color(0xFF0F172A) : const Color(0xFF94A3B8),
+            color: active ? _textPrimary : _textSecondary,
           ),
         ),
       ),
     );
   }
 
-  Widget _buildChecklistView() {
-    return Container(
-      color: const Color(0xFFF8FAFC),
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Formulir Foto',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF0F172A),
-            ),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Isi sendiri sesuai kebutuhan pekerjaan Anda',
-            style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-          ),
-          const SizedBox(height: 16),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: const Color(0xFFE2E8F0)),
-            ),
-            child: const Text(
-              'Formulir belum tersedia (Alpha). Untuk sekarang, gunakan kolom Catatan Kustom di Edit Template.',
-              style: TextStyle(fontSize: 12, color: Color(0xFF334155), height: 1.4),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   // ===========================================================================
-  // DRAWER KIRI (RASIO, TIMER, FILTER, SETELAN, TOGGLE LOGO TIMEMARK)
+  // DRAWER KIRI (VERIFIKASI, MODE GELAP, GRID 3X3, KODE FOTO SAMPING)
   // ===========================================================================
   Widget _buildLeftDrawer(BuildContext context) {
     return Drawer(
-      backgroundColor: const Color(0xFFF8FAFC),
+      backgroundColor: _barBg,
       child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -1694,28 +2761,27 @@ class _CameraStampScreenState extends State<CameraStampScreen>
             children: [
               Text(
                 _officerName.isEmpty ? 'Pengaturan' : _officerName,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w800,
-                  color: Color(0xFF0F172A),
+                  color: _textPrimary,
                 ),
               ),
               if (_companyName.isNotEmpty)
                 Text(
                   _companyName,
-                  style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                  style: TextStyle(fontSize: 12, color: _textSecondary),
                 ),
               const Divider(height: 24),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.verified_outlined,
-                    color: Color(0xFF0F172A)),
-                title: const Text(
+                leading: Icon(Icons.verified_outlined, color: _textPrimary),
+                title: Text(
                   'Verifikasi Kode Foto',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
-                    color: Color(0xFF1E293B),
+                    color: _textPrimary,
                   ),
                 ),
                 onTap: () {
@@ -1725,29 +2791,48 @@ class _CameraStampScreenState extends State<CameraStampScreen>
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text(
+                title: Text(
+                  'Mode Gelap (Dark Mode)',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: _textPrimary,
+                  ),
+                ),
+                value: _isDark,
+                onChanged: (_) => appThemeController.toggleTheme(),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
                   'Grid Potret (3x3)',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
-                    color: Color(0xFF1E293B),
+                    color: _textPrimary,
                   ),
                 ),
                 value: _showGrid3x3,
-                onChanged: (v) { setState(() => _showGrid3x3 = v); _saveSettings(); },
+                onChanged: (v) {
+                  setState(() => _showGrid3x3 = v);
+                  _saveSettings();
+                },
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text(
+                title: Text(
                   'Kode Foto (Samping)',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
-                    color: Color(0xFF1E293B),
+                    color: _textPrimary,
                   ),
                 ),
                 value: _showSideVerifyCode,
-                onChanged: (v) { setState(() => _showSideVerifyCode = v); _saveSettings(); },
+                onChanged: (v) {
+                  setState(() => _showSideVerifyCode = v);
+                  _saveSettings();
+                },
               ),
             ],
           ),
@@ -1759,11 +2844,74 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   // ===========================================================================
   // BOTTOM SHEETS: EDIT TEMPLATE, EDIT CEPAT, ALAMAT TERDEKAT, & GALERI TEMPLAT
   // ===========================================================================
+  Future<void> _promptSingleFieldEdit({
+    required String title,
+    required String initialValue,
+    required String hint,
+    required ValueChanged<String> onConfirm,
+  }) async {
+    final ctrl = TextEditingController(text: initialValue);
+    await showDialog(
+      context: context,
+      builder: (dCtx) {
+        return Theme(
+          data: _sheetTheme,
+          child: AlertDialog(
+            backgroundColor: _surfaceBg,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Text(
+              title,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: _textPrimary,
+              ),
+            ),
+            content: TextField(
+              controller: ctrl,
+              autofocus: true,
+              style: TextStyle(color: _textPrimary),
+              decoration: InputDecoration(
+                hintText: hint,
+                hintStyle: TextStyle(color: _textSecondary),
+                filled: true,
+                fillColor: _cardBg,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx),
+                child: Text('Batal', style: TextStyle(color: _textSecondary)),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF14B8A6),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () {
+                  onConfirm(ctrl.text.trim());
+                  Navigator.pop(dCtx);
+                },
+                child: const Text('Konfirmasi',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   void _openEditTemplateSheet(BuildContext context) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
+      backgroundColor: _surfaceBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -1776,286 +2924,452 @@ class _CameraStampScreenState extends State<CameraStampScreen>
               _saveSettings();
             }
 
-            return Theme(
-              data: ThemeData.light(useMaterial3: true),
-              child: DraggableScrollableSheet(
-              expand: false,
-              initialChildSize: 0.72,
-              maxChildSize: 0.9,
-              builder: (_, scrollController) {
-                return ListView(
-                  controller: scrollController,
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Edit template',
+            Widget toggleRow({
+              required String label,
+              required bool enabled,
+              required ValueChanged<bool> onToggle,
+              String? valuePreview,
+              VoidCallback? onEditTap,
+            }) {
+              return InkWell(
+                onTap: onEditTap ?? () => onToggle(!enabled),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  child: Row(
+                    children: [
+                      GestureDetector(
+                        onTap: () => onToggle(!enabled),
+                        child: Icon(
+                          enabled
+                              ? Icons.check_circle_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          color: enabled
+                              ? const Color(0xFF14B8A6)
+                              : _borderCol,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: _textPrimary,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          valuePreview ?? (enabled ? 'Aktif' : 'Tersembunyi'),
+                          textAlign: TextAlign.right,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF0F172A),
+                            fontSize: 12,
+                            color: _textSecondary,
                           ),
                         ),
-                        IconButton(
-                          icon: const Icon(Icons.close_rounded,
-                              color: Color(0xFF334155)),
-                          onPressed: () => Navigator.pop(ctx),
-                        ),
-                      ],
-                    ),
-                    SwitchListTile(
-                      title: const Text('Logo (dari galeri Anda)',
-                          style: TextStyle(color: Color(0xFF1E293B))),
-                      subtitle: Text(
-                          _logoFile == null
-                              ? 'Belum ada logo dipilih'
-                              : 'Logo terpasang',
-                          style: const TextStyle(fontSize: 11)),
-                      value: _showLogo,
-                      onChanged: (v) async {
-                        if (v && _logoFile == null) {
-                          await _pickLogo();
-                          if (_logoFile == null) return;
-                        }
-                        updateBoth(() => _showLogo = v);
-                      },
-                    ),
-                    if (_logoFile != null)
-                      ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.image_outlined),
-                        title: const Text('Ganti logo'),
-                        onTap: () async {
-                          await _pickLogo();
-                          updateBoth(() {});
-                        },
                       ),
-                    SwitchListTile(
-                      title: Text(
-                          'Perusahaan${_companyName.isEmpty ? ' (isi di Edit Cepat)' : ': $_companyName'}',
-                          style: const TextStyle(color: Color(0xFF1E293B))),
-                      value: _showCompany,
-                      onChanged: (v) => updateBoth(() => _showCompany = v),
-                    ),
-                    SwitchListTile(
-                      title: Text(
-                          'Nama${_officerName.isEmpty ? ' (isi di Edit Cepat)' : ': $_officerName'}',
-                          style: const TextStyle(color: Color(0xFF1E293B))),
-                      value: _showOfficerName,
-                      onChanged: (v) => updateBoth(() => _showOfficerName = v),
-                    ),
-                    SwitchListTile(
-                      title: Text(
-                          'Jabatan${_businessCardRole.isEmpty ? ' (isi di Edit Cepat)' : ': $_businessCardRole'}',
-                          style: const TextStyle(color: Color(0xFF1E293B))),
-                      value: _showBusinessCard,
-                      onChanged: (v) => updateBoth(() => _showBusinessCard = v),
-                    ),
-                    SwitchListTile(
-                      title: const Text('Waktu Live',
-                          style: TextStyle(color: Color(0xFF1E293B))),
-                      value: _showTime,
-                      onChanged: (v) => updateBoth(() => _showTime = v),
-                    ),
-                    SwitchListTile(
-                      title: const Text('Alamat Lokasi',
-                          style: TextStyle(color: Color(0xFF1E293B))),
-                      value: _showAddress,
-                      onChanged: (v) => updateBoth(() => _showAddress = v),
-                    ),
-                    SwitchListTile(
-                      title: const Text('Peta Mini',
-                          style: TextStyle(color: Color(0xFF1E293B))),
-                      value: _showMiniMap,
-                      onChanged: (v) => updateBoth(() => _showMiniMap = v),
-                    ),
-                    SwitchListTile(
-                      title: const Text('Koordinat GPS',
-                          style: TextStyle(color: Color(0xFF1E293B))),
-                      value: _showCoordinates,
-                      onChanged: (v) => updateBoth(() => _showCoordinates = v),
-                    ),
-                    SwitchListTile(
-                      title: const Text('Ketinggian (dari GPS)',
-                          style: TextStyle(color: Color(0xFF1E293B))),
-                      value: _showAltitude,
-                      onChanged: (v) => updateBoth(() => _showAltitude = v),
-                    ),
-                    SwitchListTile(
-                      title: const Text('Styled Note',
-                          style: TextStyle(color: Color(0xFF1E293B))),
-                      value: _showStyledNote,
-                      onChanged: (v) => updateBoth(() => _showStyledNote = v),
-                    ),
-                    SwitchListTile(
-                      title: const Text('Tag',
-                          style: TextStyle(color: Color(0xFF1E293B))),
-                      value: _showTag,
-                      onChanged: (v) => updateBoth(() => _showTag = v),
-                    ),
-                    SwitchListTile(
-                      title: const Text('Kode Foto (unik per foto)',
-                          style: TextStyle(color: Color(0xFF1E293B))),
-                      value: _showVerifyCode,
-                      onChanged: (v) => updateBoth(() => _showVerifyCode = v),
-                    ),
-                    SwitchListTile(
-                      title: const Text('Catatan Kustom',
-                          style: TextStyle(color: Color(0xFF1E293B))),
-                      value: _showCustomNotes,
-                      onChanged: (v) => updateBoth(() => _showCustomNotes = v),
-                    ),
-                  ],
-                );
-              },
-            ),
+                      if (onEditTap != null) ...[
+                        const SizedBox(width: 4),
+                        Icon(Icons.chevron_right_rounded,
+                            size: 18, color: _textSecondary),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            final hhmm = DateFormat('HH:mm', 'id_ID').format(_now);
+            final dateShort =
+                DateFormat('EEE, dd MMM yyyy', 'id_ID').format(_now);
+
+            return Theme(
+              data: _sheetTheme,
+              child: DraggableScrollableSheet(
+                expand: false,
+                initialChildSize: 0.85,
+                maxChildSize: 0.94,
+                builder: (_, scrollController) {
+                  return Column(
+                    children: [
+                      // Header: X | Edit tanda air | Simpan
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 16, 8),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              icon: Icon(Icons.close_rounded,
+                                  color: _textPrimary),
+                              onPressed: () => Navigator.pop(ctx),
+                            ),
+                            Expanded(
+                              child: Text(
+                                'Edit tanda air',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                  color: _textPrimary,
+                                ),
+                              ),
+                            ),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF14B8A6),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 16, vertical: 8),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                              onPressed: () {
+                                _saveSettings();
+                                Navigator.pop(ctx);
+                              },
+                              child: const Text('Simpan',
+                                  style:
+                                      TextStyle(fontWeight: FontWeight.w700)),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      // Live Preview Box (Persis 00:54 Truth Camera)
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.symmetric(horizontal: 16),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF334155),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: _activeTemplateId == 'watermark_tengah'
+                            ? Center(
+                                child: _buildLiveWatermarkContent(
+                                    forPreview: true),
+                              )
+                            : _buildLiveWatermarkContent(forPreview: true),
+                      ),
+
+                      const SizedBox(height: 8),
+
+                      // Daftar Toggle + Kontrol Transparansi, Ukuran, Warna Font
+                      Expanded(
+                        child: ListView(
+                          controller: scrollController,
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                          children: [
+                            toggleRow(
+                              label: 'Subjek',
+                              enabled: _showSubject ||
+                                  (_activeTemplateId != 'catatan_lapangan' &&
+                                      _activeTemplateId != 'watermark_tengah'),
+                              valuePreview: _effectiveSubjectText.isEmpty
+                                  ? 'Ketuk untuk isi'
+                                  : _effectiveSubjectText,
+                              onToggle: (v) =>
+                                  updateBoth(() => _showSubject = v),
+                              onEditTap: () async {
+                                await _promptSingleFieldEdit(
+                                  title: 'Subjek / Judul',
+                                  initialValue: _effectiveSubjectText,
+                                  hint: 'mis. Absen Masuk / Area Taman',
+                                  onConfirm: (val) => updateBoth(() {
+                                    _subjectText = val;
+                                    _showSubject = val.isNotEmpty;
+                                  }),
+                                );
+                              },
+                            ),
+                            toggleRow(
+                              label: 'Waktu',
+                              enabled: _showTime,
+                              valuePreview: hhmm,
+                              onToggle: (v) => updateBoth(() => _showTime = v),
+                            ),
+                            toggleRow(
+                              label: 'Tanggal',
+                              enabled: _showDate,
+                              valuePreview: dateShort,
+                              onToggle: (v) => updateBoth(() => _showDate = v),
+                            ),
+                            toggleRow(
+                              label: 'Lokasi',
+                              enabled: _showAddress,
+                              valuePreview: _addressText,
+                              onToggle: (v) =>
+                                  updateBoth(() => _showAddress = v),
+                              onEditTap: () {
+                                Navigator.pop(ctx);
+                                _openAddressPickerSheet(context);
+                              },
+                            ),
+                            toggleRow(
+                              label: 'Koordinat',
+                              enabled: _showCoordinates,
+                              valuePreview: _coordinatesText,
+                              onToggle: (v) =>
+                                  updateBoth(() => _showCoordinates = v),
+                            ),
+                            toggleRow(
+                              label: 'Ketinggian',
+                              enabled: _showAltitude,
+                              valuePreview: _altitudeText.isEmpty
+                                  ? 'Otomatis dari GPS'
+                                  : _altitudeText,
+                              onToggle: (v) =>
+                                  updateBoth(() => _showAltitude = v),
+                            ),
+                            toggleRow(
+                              label: 'Peta Mini',
+                              enabled: _showMiniMap,
+                              onToggle: (v) =>
+                                  updateBoth(() => _showMiniMap = v),
+                            ),
+                            toggleRow(
+                              label: _codeLabel,
+                              enabled: _showVerifyCode,
+                              valuePreview: _nextPhotoCode,
+                              onToggle: (v) =>
+                                  updateBoth(() => _showVerifyCode = v),
+                            ),
+                            toggleRow(
+                              label: 'Petugas / Nama',
+                              enabled: _showOfficerName,
+                              valuePreview: _officerName.isEmpty
+                                  ? 'Kosong (ketuk isi)'
+                                  : _officerName,
+                              onToggle: (v) =>
+                                  updateBoth(() => _showOfficerName = v),
+                              onEditTap: () async {
+                                await _promptSingleFieldEdit(
+                                  title: 'Nama Petugas',
+                                  initialValue: _officerName,
+                                  hint: 'Nama Anda',
+                                  onConfirm: (val) => updateBoth(() {
+                                    _officerName = val;
+                                    _showOfficerName = val.isNotEmpty;
+                                  }),
+                                );
+                              },
+                            ),
+                            toggleRow(
+                              label: 'Perusahaan / Tim',
+                              enabled: _showCompany,
+                              valuePreview: _companyName.isEmpty
+                                  ? 'Kosong (ketuk isi)'
+                                  : _companyName,
+                              onToggle: (v) =>
+                                  updateBoth(() => _showCompany = v),
+                              onEditTap: () async {
+                                await _promptSingleFieldEdit(
+                                  title: 'Perusahaan / Tim',
+                                  initialValue: _companyName,
+                                  hint: 'Nama perusahaan atau tim',
+                                  onConfirm: (val) => updateBoth(() {
+                                    _companyName = val;
+                                    _showCompany = val.isNotEmpty;
+                                  }),
+                                );
+                              },
+                            ),
+                            toggleRow(
+                              label: 'Catatan',
+                              enabled: _showStyledNote,
+                              valuePreview: _styledNoteText.isEmpty
+                                  ? 'Kosong (ketuk isi)'
+                                  : _styledNoteText,
+                              onToggle: (v) =>
+                                  updateBoth(() => _showStyledNote = v),
+                              onEditTap: () async {
+                                await _promptSingleFieldEdit(
+                                  title: 'Catatan',
+                                  initialValue: _styledNoteText,
+                                  hint: 'mis. Area Lantai 2 bersih',
+                                  onConfirm: (val) => updateBoth(() {
+                                    _styledNoteText = val;
+                                    _showStyledNote = val.isNotEmpty;
+                                  }),
+                                );
+                              },
+                            ),
+                            toggleRow(
+                              label: 'Tag',
+                              enabled: _showTag,
+                              valuePreview: _tagText.isEmpty
+                                  ? 'Kosong (ketuk isi)'
+                                  : _tagText,
+                              onToggle: (v) => updateBoth(() => _showTag = v),
+                              onEditTap: () async {
+                                await _promptSingleFieldEdit(
+                                  title: 'Tag',
+                                  initialValue: _tagText,
+                                  hint: '#area #proyek',
+                                  onConfirm: (val) => updateBoth(() {
+                                    _tagText = val;
+                                    _showTag = val.isNotEmpty;
+                                  }),
+                                );
+                              },
+                            ),
+                            toggleRow(
+                              label: 'Logo',
+                              enabled: _showLogo,
+                              valuePreview: _logoFile == null
+                                  ? 'Pilih dari galeri'
+                                  : 'Terpasang',
+                              onToggle: (v) async {
+                                if (v && _logoFile == null) {
+                                  await _pickLogo();
+                                  if (_logoFile == null) return;
+                                }
+                                updateBoth(() => _showLogo = v);
+                              },
+                              onEditTap: () async {
+                                await _pickLogo();
+                                if (_logoFile != null) {
+                                  updateBoth(() => _showLogo = true);
+                                }
+                              },
+                            ),
+
+                            Divider(height: 22, color: _borderCol),
+
+                            // Transparansi (persis 00:54)
+                            Row(
+                              children: [
+                                const Icon(Icons.opacity_rounded,
+                                    size: 18, color: Color(0xFF14B8A6)),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Transparansi',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: _textPrimary,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Slider(
+                                    value: _watermarkOpacity.clamp(0.2, 1.0),
+                                    min: 0.2,
+                                    max: 1.0,
+                                    activeColor: const Color(0xFF14B8A6),
+                                    onChanged: (v) => updateBoth(
+                                        () => _watermarkOpacity = v),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 38,
+                                  child: Text(
+                                    '${(_watermarkOpacity * 100).round()}%',
+                                    textAlign: TextAlign.right,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: _textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+
+                            // Ukuran (persis 00:54)
+                            Row(
+                              children: [
+                                const Icon(Icons.format_size_rounded,
+                                    size: 18, color: Color(0xFF14B8A6)),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Ukuran',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: _textPrimary,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Slider(
+                                    value: _watermarkScale.clamp(0.6, 1.4),
+                                    min: 0.6,
+                                    max: 1.4,
+                                    activeColor: const Color(0xFF14B8A6),
+                                    onChanged: (v) =>
+                                        updateBoth(() => _watermarkScale = v),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 38,
+                                  child: Text(
+                                    '${(_watermarkScale * 100).round()}%',
+                                    textAlign: TextAlign.right,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: _textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+
+                            const SizedBox(height: 6),
+
+                            // Warna Font (persis 00:54)
+                            Row(
+                              children: [
+                                const Icon(Icons.text_fields_rounded,
+                                    size: 18, color: Color(0xFF14B8A6)),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Warna Font',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: _textPrimary,
+                                  ),
+                                ),
+                                const Spacer(),
+                                ...kWatermarkFontColors.map((c) {
+                                  final sel = _watermarkFontColor.toARGB32() ==
+                                      c.toARGB32();
+                                  return GestureDetector(
+                                    onTap: () => updateBoth(
+                                        () => _watermarkFontColor = c),
+                                    child: Container(
+                                      width: 26,
+                                      height: 26,
+                                      margin: const EdgeInsets.only(left: 6),
+                                      decoration: BoxDecoration(
+                                        color: c,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: sel
+                                              ? const Color(0xFF14B8A6)
+                                              : _borderCol,
+                                          width: sel ? 2.8 : 1.2,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
             );
           },
         );
       },
     );
-  }
-
-  void _openQuickEditSheet(BuildContext context) {
-    final nameCtrl = TextEditingController(text: _officerName);
-    final compCtrl = TextEditingController(text: _companyName);
-    final roleCtrl = TextEditingController(text: _businessCardRole);
-    final noteCtrl = TextEditingController(text: _styledNoteText);
-    final tagCtrl = TextEditingController(text: _tagText);
-    final noteTitleCtrl = TextEditingController(
-        text: _customNotes.isNotEmpty ? _customNotes.first.title : '');
-    final noteBodyCtrl = TextEditingController(
-        text: _customNotes.isNotEmpty ? _customNotes.first.content : '');
-
-    InputDecoration deco(String label, String hint) =>
-        InputDecoration(labelText: label, hintText: hint);
-    const fieldStyle = TextStyle(color: Color(0xFF0F172A));
-
-    void syncNote() {
-      final t = noteTitleCtrl.text.trim();
-      final b = noteBodyCtrl.text.trim();
-      setState(() {
-        _customNotes.clear();
-        if (t.isNotEmpty || b.isNotEmpty) {
-          _customNotes.add(TimemarkNoteItem(title: t, content: b));
-        }
-      });
-    }
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) {
-        return Theme(
-          data: ThemeData.light(useMaterial3: true),
-          child: Padding(
-          padding: EdgeInsets.fromLTRB(
-              16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'Edit Cepat',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF0F172A),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Semua kolom opsional dan kosong secara default. Nyalakan tampilannya di Edit Template.',
-                  style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: nameCtrl,
-                  style: fieldStyle,
-                  decoration: deco('Nama', 'Nama Anda'),
-                  onChanged: (v) => setState(() {
-                    _officerName = v;
-                    if (v.trim().isNotEmpty) _showOfficerName = true;
-                  }),
-                ),
-                TextField(
-                  controller: compCtrl,
-                  style: fieldStyle,
-                  decoration: deco('Perusahaan / Tim', 'Nama perusahaan atau tim'),
-                  onChanged: (v) => setState(() {
-                    _companyName = v;
-                    if (v.trim().isNotEmpty) _showCompany = true;
-                  }),
-                ),
-                TextField(
-                  controller: roleCtrl,
-                  style: fieldStyle,
-                  decoration: deco('Jabatan', 'Jabatan atau peran'),
-                  onChanged: (v) => setState(() {
-                    _businessCardRole = v;
-                    if (v.trim().isNotEmpty) _showBusinessCard = true;
-                  }),
-                ),
-                TextField(
-                  controller: noteCtrl,
-                  style: fieldStyle,
-                  decoration: deco('Catatan Singkat', 'Tampil sebagai label'),
-                  onChanged: (v) => setState(() {
-                    _styledNoteText = v;
-                    if (v.trim().isNotEmpty) _showStyledNote = true;
-                  }),
-                ),
-                TextField(
-                  controller: tagCtrl,
-                  style: fieldStyle,
-                  decoration: deco('Tag', '#contoh #tag'),
-                  onChanged: (v) => setState(() {
-                    _tagText = v;
-                    if (v.trim().isNotEmpty) _showTag = true;
-                  }),
-                ),
-                TextField(
-                  controller: noteTitleCtrl,
-                  style: fieldStyle,
-                  decoration: deco('Catatan Kustom: Judul', 'mis. Proyek'),
-                  onChanged: (_) {
-                    syncNote();
-                    setState(() => _showCustomNotes = _customNotes.isNotEmpty);
-                  },
-                ),
-                TextField(
-                  controller: noteBodyCtrl,
-                  style: fieldStyle,
-                  decoration: deco('Catatan Kustom: Isi', 'Isi catatan'),
-                  onChanged: (_) {
-                    syncNote();
-                    setState(() => _showCustomNotes = _customNotes.isNotEmpty);
-                  },
-                ),
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      _saveSettings();
-                      Navigator.pop(ctx);
-                    },
-                    child: const Text('Selesai'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        );
-      },
-    ).whenComplete(_saveSettings);
   }
 
   Future<void> _pickLogo() async {
@@ -2073,13 +3387,13 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
+      backgroundColor: _surfaceBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
         return Theme(
-          data: ThemeData.light(useMaterial3: true),
+          data: _sheetTheme,
           child: Padding(
           padding: EdgeInsets.fromLTRB(
               16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
@@ -2087,18 +3401,18 @@ class _CameraStampScreenState extends State<CameraStampScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Lokasi',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w800,
-                  color: Color(0xFF0F172A),
+                  color: _textPrimary,
                 ),
               ),
               const SizedBox(height: 4),
               Text(
                 _coordinatesText,
-                style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                style: TextStyle(fontSize: 11, color: _textSecondary),
               ),
               const SizedBox(height: 10),
               SizedBox(
@@ -2117,7 +3431,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
               TextField(
                 controller: addrCtrl,
                 maxLines: 3,
-                style: const TextStyle(color: Color(0xFF0F172A)),
+                style: TextStyle(color: _textPrimary),
                 decoration: const InputDecoration(
                   labelText: 'Ubah alamat manual (opsional)',
                   hintText: 'Ketik alamat bila GPS kurang akurat',
@@ -2154,7 +3468,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
+      backgroundColor: _surfaceBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -2183,8 +3497,19 @@ class _CameraStampScreenState extends State<CameraStampScreen>
           }
 
           final r = result;
+          final verifyCardBg =
+              _isDark ? const Color(0xFF064E3B) : const Color(0xFFECFDF5);
+          final verifyTitleCol =
+              _isDark ? const Color(0xFF6EE7B7) : const Color(0xFF065F46);
+          final verifyCodeCol =
+              _isDark ? const Color(0xFFA7F3D0) : const Color(0xFF064E3B);
+          final verifyBodyCol =
+              _isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A);
+          final errorCol =
+              _isDark ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C);
+
           return Theme(
-            data: ThemeData.light(useMaterial3: true),
+            data: _sheetTheme,
             child: Padding(
             padding: EdgeInsets.fromLTRB(
                 16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
@@ -2193,25 +3518,25 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'Verifikasi Kode Foto',
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
-                      color: Color(0xFF0F172A),
+                      color: _textPrimary,
                     ),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     'Mencocokkan dengan riwayat foto yang dibuat di HP ini saja.',
-                    style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                    style: TextStyle(fontSize: 11, color: _textSecondary),
                   ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: codeCtrl,
                     textCapitalization: TextCapitalization.characters,
-                    style: const TextStyle(
-                        color: Color(0xFF0F172A), fontFamily: 'monospace'),
+                    style: TextStyle(
+                        color: _textPrimary, fontFamily: 'monospace'),
                     decoration: const InputDecoration(
                       labelText: 'Kode Foto (14 karakter)',
                     ),
@@ -2237,43 +3562,42 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                   const SizedBox(height: 12),
                   if (message != null)
                     Text(message!,
-                        style: const TextStyle(
-                            fontSize: 12, color: Color(0xFFB91C1C))),
+                        style: TextStyle(fontSize: 12, color: errorCol)),
                   if (r != null)
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFECFDF5),
+                        color: verifyCardBg,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Ditemukan di riwayat HP ini',
+                          Text('Ditemukan di riwayat HP ini',
                               style: TextStyle(
                                   fontWeight: FontWeight.w800,
-                                  color: Color(0xFF065F46))),
+                                  color: verifyTitleCol)),
                           const SizedBox(height: 6),
                           Text('Kode: ${r.code}',
-                              style: const TextStyle(
+                              style: TextStyle(
                                   fontSize: 12,
                                   fontFamily: 'monospace',
                                   fontWeight: FontWeight.w700,
-                                  color: Color(0xFF064E3B))),
+                                  color: verifyCodeCol)),
                           Text(
                               'Waktu: ${DateFormat('dd MMM yyyy HH:mm:ss', 'id_ID').format(r.capturedAt)}',
-                              style: const TextStyle(
-                                  fontSize: 12, color: Color(0xFF0F172A))),
+                              style: TextStyle(
+                                  fontSize: 12, color: verifyBodyCol)),
                           if (r.latitude != null && r.longitude != null)
                             Text(
                                 'Koordinat: ${r.latitude!.toStringAsFixed(6)}, ${r.longitude!.toStringAsFixed(6)}',
-                                style: const TextStyle(
-                                    fontSize: 12, color: Color(0xFF0F172A))),
+                                style: TextStyle(
+                                    fontSize: 12, color: verifyBodyCol)),
                           if (r.address.isNotEmpty)
                             Text('Alamat: ${r.address}',
-                                style: const TextStyle(
-                                    fontSize: 12, color: Color(0xFF0F172A))),
+                                style: TextStyle(
+                                    fontSize: 12, color: verifyBodyCol)),
                         ],
                       ),
                     ),
@@ -2291,73 +3615,248 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   void _openTemplateGallerySheet(BuildContext context) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: Colors.white,
+      isScrollControlled: true,
+      backgroundColor: _surfaceBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
-        return GridView.builder(
-          padding: const EdgeInsets.all(16),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childAspectRatio: 1.35,
-          ),
-          itemCount: kTimemarkTemplates.length,
-          itemBuilder: (_, idx) {
-            final tpl = kTimemarkTemplates[idx];
-            final active = tpl.id == _activeTemplateId;
-            return GestureDetector(
-              onTap: () {
-                setState(() {
-                  _activeTemplateId = tpl.id;
-                  _accentColor = tpl.accentColor;
-                });
-                _saveSettings();
-                Navigator.pop(ctx);
-              },
-              child: Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E293B),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: active
-                        ? const Color(0xFF06B6D4)
-                        : const Color(0xFFCBD5E1),
-                    width: active ? 2.5 : 1,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: tpl.accentColor,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        tpl.badge,
-                        style: const TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.black,
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final isNoWatermark = _activeTemplateId == 'none';
+            return Theme(
+              data: _sheetTheme,
+              child: SafeArea(
+                top: false,
+                child: SizedBox(
+                  height: MediaQuery.of(ctx).size.height * 0.56,
+                  child: Column(
+                    children: [
+                      // Header: Tombol Tanpa Watermark (⊘) | "Templat" | Tutup
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              tooltip: 'Tanpa Watermark',
+                              icon: Icon(
+                                Icons.do_not_disturb_alt_rounded,
+                                color: isNoWatermark
+                                    ? const Color(0xFF14B8A6)
+                                    : _textSecondary,
+                                size: 22,
+                              ),
+                              onPressed: () {
+                                setState(() => _activeTemplateId = 'none');
+                                setModalState(() {});
+                                _saveSettings();
+                              },
+                            ),
+                            Expanded(
+                              child: Text(
+                                'Templat',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: _textPrimary,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              icon: Icon(Icons.close_rounded,
+                                  color: _textSecondary, size: 22),
+                              onPressed: () => Navigator.pop(ctx),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                    Text(
-                      tpl.name,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                      Divider(height: 1, color: _borderCol),
+                      Expanded(
+                        child: GridView.builder(
+                          padding: const EdgeInsets.all(14),
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 2,
+                            mainAxisSpacing: 12,
+                            crossAxisSpacing: 12,
+                            childAspectRatio: 1.32,
+                          ),
+                          itemCount: kTimemarkTemplates.length,
+                          itemBuilder: (_, idx) {
+                            final tpl = kTimemarkTemplates[idx];
+                            final active = tpl.id == _activeTemplateId;
+                            return GestureDetector(
+                              onTap: () {
+                                if (active) {
+                                  Navigator.pop(ctx);
+                                  _openEditTemplateSheet(context);
+                                } else {
+                                  setState(() {
+                                    _activeTemplateId = tpl.id;
+                                    _accentColor = tpl.accentColor;
+                                  });
+                                  setModalState(() {});
+                                  _saveSettings();
+                                }
+                              },
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(
+                                    child: Container(
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: _isDark
+                                            ? const Color(0xFF1E293B)
+                                            : const Color(0xFF475569),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: active
+                                              ? const Color(0xFF14B8A6)
+                                              : _borderCol,
+                                          width: active ? 2.5 : 1,
+                                        ),
+                                      ),
+                                      child: Stack(
+                                        children: [
+                                          // Mini wireframe preview gaya Truth Camera
+                                          Column(
+                                            crossAxisAlignment:
+                                                tpl.id == 'watermark_tengah'
+                                                    ? CrossAxisAlignment.center
+                                                    : CrossAxisAlignment.start,
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.center,
+                                            children: [
+                                              if (tpl.id == 'watermark_tengah')
+                                                const Center(
+                                                  child: Text(
+                                                    '20:17',
+                                                    style: TextStyle(
+                                                      color: Colors.white,
+                                                      fontSize: 18,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                )
+                                              else
+                                                Row(
+                                                  children: [
+                                                    Icon(tpl.icon,
+                                                        size: 13,
+                                                        color: Colors.white),
+                                                    const SizedBox(width: 4),
+                                                    Expanded(
+                                                      child: Text(
+                                                        tpl.defaultTitle
+                                                                .isNotEmpty
+                                                            ? tpl.defaultTitle
+                                                            : tpl.name,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: const TextStyle(
+                                                          color: Colors.white,
+                                                          fontSize: 10.5,
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              const SizedBox(height: 5),
+                                              Text(
+                                                tpl.description,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                textAlign:
+                                                    tpl.id == 'watermark_tengah'
+                                                        ? TextAlign.center
+                                                        : TextAlign.left,
+                                                style: const TextStyle(
+                                                  color: Colors.white70,
+                                                  fontSize: 8.5,
+                                                  height: 1.25,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          // Tombol Edit overlay saat template aktif (persis 01:10)
+                                          if (active)
+                                            Center(
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 10,
+                                                        vertical: 4),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.black
+                                                      .withValues(alpha: 0.72),
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                ),
+                                                child: const Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(Icons.edit_outlined,
+                                                        size: 13,
+                                                        color: Colors.white),
+                                                    SizedBox(width: 4),
+                                                    Text(
+                                                      'Edit',
+                                                      style: TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 11,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          if (active)
+                                            const Positioned(
+                                              right: 0,
+                                              bottom: 0,
+                                              child: Icon(
+                                                Icons.check_circle_rounded,
+                                                size: 16,
+                                                color: Color(0xFF14B8A6),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    tpl.name,
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: active
+                                          ? FontWeight.w800
+                                          : FontWeight.w600,
+                                      color: active
+                                          ? const Color(0xFF14B8A6)
+                                          : _textPrimary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             );
