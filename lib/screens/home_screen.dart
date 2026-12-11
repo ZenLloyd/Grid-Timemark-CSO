@@ -35,15 +35,17 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _checkUpdateAndChangelogOnStartup() async {
-    final updateInfo = await AppUpdateService.checkForUpdate();
-    if (!mounted) return;
-    if (updateInfo != null && updateInfo.isUpdateAvailable) {
-      await showDialog(
-        context: context,
-        barrierDismissible: !updateInfo.forceUpdate,
-        builder: (ctx) => UpdateDialog(updateInfo: updateInfo),
-      );
-      return;
+    if (!kIsStoreBuild) {
+      final updateInfo = await AppUpdateService.checkForUpdate();
+      if (!mounted) return;
+      if (updateInfo != null && updateInfo.isUpdateAvailable) {
+        await showDialog(
+          context: context,
+          barrierDismissible: !updateInfo.forceUpdate,
+          builder: (ctx) => UpdateDialog(updateInfo: updateInfo),
+        );
+        return;
+      }
     }
     await _checkAndShowChangelog();
   }
@@ -204,11 +206,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.system_update_alt_rounded),
-                    tooltip: 'Cek Update Aplikasi',
-                    onPressed: _isCheckingUpdate ? null : _manualCheckForUpdate,
-                  ),
+                  if (!kIsStoreBuild)
+                    IconButton(
+                      icon: const Icon(Icons.system_update_alt_rounded),
+                      tooltip: 'Cek Update Aplikasi',
+                      onPressed:
+                          _isCheckingUpdate ? null : _manualCheckForUpdate,
+                    ),
                   IconButton(
                     icon: const Icon(Icons.info_outline_rounded),
                     tooltip: 'Apa yang Baru?',

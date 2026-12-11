@@ -7,6 +7,8 @@ import 'package:path_provider/path_provider.dart';
 
 const String kCurrentAppVersion = '1.2.0';
 const int kCurrentBuildNumber = 11;
+const bool kIsStoreBuild =
+    bool.fromEnvironment('STORE_BUILD', defaultValue: false);
 
 const String kVersionJsonUrl =
     'https://raw.githubusercontent.com/ZenLloyd/Grid-Timemark-CSO/main/version.json';
