@@ -5,6 +5,8 @@ import {
   Download,
   FlipHorizontal2,
   ImagePlus,
+  Lock,
+  Maximize2,
   Moon,
   Plus,
   RefreshCw,
@@ -13,9 +15,9 @@ import {
   Sun,
   Trash2,
   Type,
-  ZoomIn,
-  ZoomOut,
+  Unlock,
 } from 'lucide-react';
+import { getTemplatesForCount, WebGridTemplate } from '../utils/gridTemplates';
 
 interface GridEditorProps {
   isDark: boolean;
@@ -32,6 +34,8 @@ interface PhotoItem {
   panY: number; // normalized fraction of cell height
   rotation: number; // 0, 90, 180, 270
   flipX: boolean;
+  isLocked: boolean;
+  fitMode: 'cover' | 'contain';
 }
 
 interface TextOverlay {
@@ -69,37 +73,46 @@ const BG_COLORS = [
 
 const MAX_PHOTOS = 50;
 
-function computeRows(count: number, mode: string): number[] {
-  if (count <= 0) return [];
-  if (count === 1) return [1];
-  if (mode === 'hero' && count >= 3) {
-    const rest = count - 1;
-    const cols = Math.min(rest, 4);
-    const rows: number[] = [1];
-    let left = rest;
-    while (left > 0) {
-      const take = Math.min(left, cols);
-      rows.push(take);
-      left -= take;
-    }
-    return rows;
-  }
-  if (mode === 'strips') return Array.from({ length: count }, () => 1);
-
-  let cols = Math.ceil(Math.sqrt(count));
-  if (mode === 'c2') cols = 2;
-  else if (mode === 'c3') cols = 3;
-  else if (mode === 'c4') cols = 4;
-  else if (mode === 'c5') cols = 5;
-
-  const numRows = Math.ceil(count / cols);
-  const base = Math.floor(count / numRows);
-  const rem = count % numRows;
-  const rows: number[] = [];
-  for (let r = 0; r < numRows; r++) {
-    rows.push(base + (r < rem ? 1 : 0));
-  }
-  return rows;
+function TemplateWireframe({
+  tpl,
+  active,
+}: {
+  tpl: WebGridTemplate;
+  active: boolean;
+}) {
+  return (
+    <div
+      className={`w-12 h-12 p-1 rounded-lg border-2 flex gap-[2px] transition shrink-0 ${
+        tpl.isRowFirst ? 'flex-col' : 'flex-row'
+      } ${
+        active
+          ? 'border-teal-400 bg-teal-500/15'
+          : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800'
+      }`}
+    >
+      {tpl.groups.map((cnt, gIdx) => (
+        <div
+          key={gIdx}
+          style={{ flexGrow: tpl.groupWeights?.[gIdx] ?? 1 }}
+          className={`flex gap-[2px] min-h-0 min-w-0 ${
+            tpl.isRowFirst ? 'flex-row' : 'flex-col'
+          }`}
+        >
+          {Array.from({ length: cnt }).map((_, iIdx) => (
+            <div
+              key={iIdx}
+              style={{ flexGrow: tpl.itemWeights?.[gIdx]?.[iIdx] ?? 1 }}
+              className={`rounded-[2px] ${
+                active
+                  ? 'bg-teal-400/80'
+                  : 'bg-slate-400/60 dark:bg-slate-600'
+              }`}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export default function GridEditor({
@@ -115,13 +128,13 @@ export default function GridEditor({
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [swapSourceIdx, setSwapSourceIdx] = useState<number | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('layout');
+  const [templateIndex, setTemplateIndex] = useState<number>(0);
 
-  const [layoutMode, setLayoutMode] = useState<string>('auto');
   const [ratioKey, setRatioKey] = useState<RatioKey>(
     () => (localStorage.getItem('gtm_grid_ratio') as RatioKey) || '1:1'
   );
   const [outerMargin, setOuterMargin] = useState<number>(() =>
-    Number(localStorage.getItem('gtm_grid_outer') ?? 6)
+    Number(localStorage.getItem('gtm_grid_outer') ?? 4)
   );
   const [innerGap, setInnerGap] = useState<number>(() =>
     Number(localStorage.getItem('gtm_grid_gap') ?? 4)
@@ -133,18 +146,18 @@ export default function GridEditor({
     () => localStorage.getItem('gtm_grid_bg') || '#FFFFFF'
   );
 
-  // Garis bantu sejajar (Sisi & Tengah) khusus foto
+  // Garis bantu sejajar (Sisi & Tengah) khusus foto dalam sel Grid
   const [snapEdge, setSnapEdge] = useState(true);
   const [snapCenter, setSnapCenter] = useState(true);
   const [showGuideDialog, setShowGuideDialog] = useState(false);
-  const [activeGuides, setActiveGuides] = useState<{
-    cx: boolean;
-    cy: boolean;
-    l: boolean;
-    r: boolean;
-    t: boolean;
-    b: boolean;
-  }>({ cx: false, cy: false, l: false, r: false, t: false, b: false });
+  const [activeGuides, setActiveGuides] = useState({
+    cx: false,
+    cy: false,
+    l: false,
+    r: false,
+    t: false,
+    b: false,
+  });
 
   // Text overlays
   const [texts, setTexts] = useState<TextOverlay[]>([]);
@@ -152,16 +165,21 @@ export default function GridEditor({
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Dragging state for full-canvas photo pan
-  const dragStateRef = useRef<{
+  // Multi-touch pointer tracker for silky-smooth 2-finger pinch-zoom + 1-finger pan anywhere on stage
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const gestureRef = useRef<{
     type: 'photo' | 'text';
     idx: number;
     textId?: string;
-    startX: number;
-    startY: number;
+    startCenterX: number;
+    startCenterY: number;
+    startDist: number;
     origPanX: number;
     origPanY: number;
+    origScale: number;
+    moved: boolean;
   } | null>(null);
+  const lastTapRef = useRef<{ idx: number; time: number } | null>(null);
 
   useEffect(() => {
     localStorage.setItem('gtm_grid_ratio', ratioKey);
@@ -171,9 +189,21 @@ export default function GridEditor({
     localStorage.setItem('gtm_grid_bg', bgColor);
   }, [ratioKey, outerMargin, innerGap, cornerRadius, bgColor]);
 
+  const templates = useMemo(
+    () => getTemplatesForCount(photos.length),
+    [photos.length]
+  );
+  const activeTemplate =
+    templates[Math.min(templateIndex, Math.max(0, templates.length - 1))] ||
+    null;
+
+  useEffect(() => {
+    setTemplateIndex(0);
+  }, [photos.length]);
+
   const showToast = (msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 2000);
+    window.setTimeout(() => setToast(null), 1900);
   };
 
   const loadFiles = async (fileList: FileList | null, replaceIdx?: number) => {
@@ -201,6 +231,7 @@ export default function GridEditor({
                 panY: 0,
                 rotation: 0,
                 flipX: false,
+                fitMode: 'cover',
               }
             : p
         )
@@ -224,7 +255,7 @@ export default function GridEditor({
           new Promise<PhotoItem>((resolve) => {
             const url = URL.createObjectURL(f);
             const img = new Image();
-            img.onload = () =>
+            const finish = () =>
               resolve({
                 id: `${Date.now()}_${i}_${Math.random()}`,
                 url,
@@ -234,29 +265,17 @@ export default function GridEditor({
                 panY: 0,
                 rotation: 0,
                 flipX: false,
+                isLocked: false,
+                fitMode: 'cover',
               });
-            img.onerror = () =>
-              resolve({
-                id: `${Date.now()}_${i}_${Math.random()}`,
-                url,
-                img,
-                scale: 1,
-                panX: 0,
-                panY: 0,
-                rotation: 0,
-                flipX: false,
-              });
+            img.onload = finish;
+            img.onerror = finish;
             img.src = url;
           })
       )
     );
     setPhotos((prev) => [...prev, ...loaded]);
   };
-
-  const rows = useMemo(
-    () => computeRows(photos.length, layoutMode),
-    [photos.length, layoutMode]
-  );
 
   const activeRatio = RATIOS.find((r) => r.key === ratioKey) || RATIOS[0];
 
@@ -277,45 +296,89 @@ export default function GridEditor({
       setSwapSourceIdx(null);
       return;
     }
+
+    // Double-tap on same selected cell -> reset zoom/pan or toggle cover/contain (0ms instant select!)
+    const now = Date.now();
+    if (
+      selectedIdx === idx &&
+      lastTapRef.current?.idx === idx &&
+      now - lastTapRef.current.time < 300
+    ) {
+      lastTapRef.current = null;
+      const cur = photos[idx];
+      if (cur && !cur.isLocked) {
+        const modified = cur.scale !== 1 || cur.panX !== 0 || cur.panY !== 0;
+        updatePhotoAt(idx, (p) =>
+          modified
+            ? { ...p, scale: 1, panX: 0, panY: 0, fitMode: 'cover' }
+            : { ...p, fitMode: p.fitMode === 'cover' ? 'contain' : 'cover' }
+        );
+      }
+      return;
+    }
+    lastTapRef.current = { idx, time: now };
     setSelectedIdx(idx);
+  };
+
+  const updatePhotoAt = (idx: number, fn: (p: PhotoItem) => PhotoItem) => {
+    setPhotos((prev) => prev.map((p, i) => (i === idx ? fn(p) : p)));
   };
 
   const updateSelectedPhoto = (fn: (p: PhotoItem) => PhotoItem) => {
     if (selectedIdx === null) return;
-    setPhotos((prev) => prev.map((p, i) => (i === selectedIdx ? fn(p) : p)));
+    updatePhotoAt(selectedIdx, fn);
+  };
+
+  const getPointerCentroidAndDist = () => {
+    const pts = Array.from(pointersRef.current.values());
+    if (pts.length === 0) return { cx: 0, cy: 0, dist: 0 };
+    if (pts.length === 1) return { cx: pts[0].x, cy: pts[0].y, dist: 0 };
+    const cx = (pts[0].x + pts[1].x) / 2;
+    const cy = (pts[0].y + pts[1].y) / 2;
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    return { cx, cy, dist };
   };
 
   const handleStagePointerDown = (e: React.PointerEvent) => {
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (selectedIdx === null || swapSourceIdx !== null) return;
     const p = photos[selectedIdx];
-    if (!p) return;
-    dragStateRef.current = {
+    if (!p || p.isLocked) return;
+
+    const { cx, cy, dist } = getPointerCentroidAndDist();
+    gestureRef.current = {
       type: 'photo',
       idx: selectedIdx,
-      startX: e.clientX,
-      startY: e.clientY,
+      startCenterX: cx,
+      startCenterY: cy,
+      startDist: dist,
       origPanX: p.panX,
       origPanY: p.panY,
+      origScale: p.scale,
+      moved: false,
     };
   };
 
   const handleStagePointerMove = (e: React.PointerEvent) => {
-    const drag = dragStateRef.current;
-    if (!drag) return;
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    const g = gestureRef.current;
+    if (!g) return;
     const wrap = canvasWrapRef.current;
     if (!wrap) return;
     const rect = wrap.getBoundingClientRect();
 
-    if (drag.type === 'text' && drag.textId) {
-      const dx = (e.clientX - drag.startX) / rect.width;
-      const dy = (e.clientY - drag.startY) / rect.height;
+    if (g.type === 'text' && g.textId) {
+      const dx = (e.clientX - g.startCenterX) / rect.width;
+      const dy = (e.clientY - g.startCenterY) / rect.height;
       setTexts((prev) =>
         prev.map((t) =>
-          t.id === drag.textId
+          t.id === g.textId
             ? {
                 ...t,
-                x: Math.min(0.95, Math.max(0.05, drag.origPanX + dx)),
-                y: Math.min(0.95, Math.max(0.05, drag.origPanY + dy)),
+                x: Math.min(0.95, Math.max(0.05, g.origPanX + dx)),
+                y: Math.min(0.95, Math.max(0.05, g.origPanY + dy)),
               }
             : t
         )
@@ -323,14 +386,30 @@ export default function GridEditor({
       return;
     }
 
-    if (drag.type === 'photo') {
-      const p = photos[drag.idx];
-      if (!p) return;
-      const cellScale = Math.max(rect.width / Math.max(rows[0] || 1, 1), 100);
-      let nx = drag.origPanX + (e.clientX - drag.startX) / cellScale;
-      let ny = drag.origPanY + (e.clientY - drag.startY) / cellScale;
-      let cx = false;
-      let cy = false;
+    if (g.type === 'photo') {
+      const p = photos[g.idx];
+      if (!p || p.isLocked) return;
+
+      const { cx, cy, dist } = getPointerCentroidAndDist();
+      const movePx = Math.hypot(cx - g.startCenterX, cy - g.startCenterY);
+      if (movePx > 3 || (g.startDist > 10 && Math.abs(dist - g.startDist) > 3)) {
+        g.moved = true;
+      }
+
+      let nextScale = g.origScale;
+      if (pointersRef.current.size >= 2 && g.startDist > 10 && dist > 10) {
+        nextScale = Math.min(6, Math.max(0.25, g.origScale * (dist / g.startDist)));
+      }
+
+      const cellScale = Math.max(
+        rect.width / Math.max(activeTemplate?.groups[0] || 1, 1),
+        110
+      );
+      let nx = g.origPanX + (cx - g.startCenterX) / cellScale;
+      let ny = g.origPanY + (cy - g.startCenterY) / cellScale;
+
+      let gcx = false;
+      let gcy = false;
       let l = false;
       let r = false;
       let t = false;
@@ -339,15 +418,15 @@ export default function GridEditor({
       if (snapCenter) {
         if (Math.abs(nx) < 0.03) {
           nx = 0;
-          cx = true;
+          gcx = true;
         }
         if (Math.abs(ny) < 0.03) {
           ny = 0;
-          cy = true;
+          gcy = true;
         }
       }
       if (snapEdge) {
-        const edge = Math.abs(p.scale - 1) / 2;
+        const edge = Math.abs(nextScale - 1) / 2;
         if (edge <= 0.01) {
           if (Math.abs(nx) < 0.035) {
             nx = 0;
@@ -377,18 +456,50 @@ export default function GridEditor({
         }
       }
 
-      setActiveGuides({ cx, cy, l, r, t, b });
-      setPhotos((prev) =>
-        prev.map((item, i) =>
-          i === drag.idx ? { ...item, panX: nx, panY: ny } : item
-        )
-      );
+      setActiveGuides({ cx: gcx, cy: gcy, l, r, t, b });
+      updatePhotoAt(g.idx, (item) => ({
+        ...item,
+        scale: nextScale,
+        panX: nx,
+        panY: ny,
+      }));
     }
   };
 
-  const handleStagePointerUp = () => {
-    dragStateRef.current = null;
-    setActiveGuides({ cx: false, cy: false, l: false, r: false, t: false, b: false });
+  const handleStagePointerUp = (e: React.PointerEvent) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size === 1 && gestureRef.current?.type === 'photo') {
+      // Smoothly transition from 2-finger pinch back to 1-finger pan without jumping
+      const p = photos[gestureRef.current.idx];
+      if (p) {
+        const { cx, cy } = getPointerCentroidAndDist();
+        gestureRef.current = {
+          ...gestureRef.current,
+          startCenterX: cx,
+          startCenterY: cy,
+          startDist: 0,
+          origPanX: p.panX,
+          origPanY: p.panY,
+          origScale: p.scale,
+        };
+        return;
+      }
+    }
+    if (pointersRef.current.size === 0) {
+      gestureRef.current = null;
+      setActiveGuides({ cx: false, cy: false, l: false, r: false, t: false, b: false });
+    }
+  };
+
+  const handleWheelZoom = (e: React.WheelEvent) => {
+    if (selectedIdx === null) return;
+    const p = photos[selectedIdx];
+    if (!p || p.isLocked) return;
+    const delta = e.deltaY < 0 ? 1.08 : 0.92;
+    updateSelectedPhoto((item) => ({
+      ...item,
+      scale: Math.min(6, Math.max(0.25, item.scale * delta)),
+    }));
   };
 
   const addTextOverlay = () => {
@@ -402,7 +513,7 @@ export default function GridEditor({
         y: 0.5,
         fontSize: 22,
         color: '#FFFFFF',
-        bgColor: 'rgba(15,23,42,0.7)',
+        bgColor: 'rgba(15,23,42,0.72)',
       },
     ]);
     setSelectedTextId(id);
@@ -410,7 +521,7 @@ export default function GridEditor({
   };
 
   const exportCollageHD = async () => {
-    if (photos.length === 0 || isExporting) return;
+    if (!activeTemplate || photos.length === 0 || isExporting) return;
     setIsExporting(true);
     try {
       const longSide = 2048;
@@ -430,33 +541,49 @@ export default function GridEditor({
       const pad = outerMargin * scaleFactor;
       const gap = innerGap * scaleFactor;
       const radius = cornerRadius * scaleFactor;
-
       const innerW = outW - pad * 2;
       const innerH = outH - pad * 2;
-      const numRows = rows.length;
-      const rowH = (innerH - gap * (numRows - 1)) / numRows;
+
+      const gCount = activeTemplate.groups.length;
+      const gWeights =
+        activeTemplate.groupWeights || Array.from({ length: gCount }, () => 1);
+      const totalGW = gWeights.reduce((a, b) => a + b, 0);
 
       let cursor = 0;
-      for (let r = 0; r < numRows; r++) {
-        const cols = rows[r];
-        const cellW = (innerW - gap * (cols - 1)) / cols;
-        const y = pad + r * (rowH + gap);
+      let gOffset = pad;
 
-        for (let c = 0; c < cols; c++) {
+      for (let g = 0; g < gCount; g++) {
+        const itemCount = activeTemplate.groups[g];
+        const iWeights =
+          activeTemplate.itemWeights?.[g] ||
+          Array.from({ length: itemCount }, () => 1);
+        const totalIW = iWeights.reduce((a, b) => a + b, 0);
+
+        const gSize = activeTemplate.isRowFirst
+          ? ((innerH - gap * (gCount - 1)) * gWeights[g]) / totalGW
+          : ((innerW - gap * (gCount - 1)) * gWeights[g]) / totalGW;
+
+        let iOffset = pad;
+        for (let i = 0; i < itemCount; i++) {
           const p = photos[cursor++];
           if (!p) continue;
-          const x = pad + c * (cellW + gap);
+          const iSize = activeTemplate.isRowFirst
+            ? ((innerW - gap * (itemCount - 1)) * iWeights[i]) / totalIW
+            : ((innerH - gap * (itemCount - 1)) * iWeights[i]) / totalIW;
+
+          const x = activeTemplate.isRowFirst ? iOffset : gOffset;
+          const y = activeTemplate.isRowFirst ? gOffset : iOffset;
+          const cw = activeTemplate.isRowFirst ? iSize : gSize;
+          const ch = activeTemplate.isRowFirst ? gSize : iSize;
 
           ctx.save();
-          // Rounded clip
           ctx.beginPath();
-          ctx.roundRect(x, y, cellW, rowH, radius);
+          ctx.roundRect(x, y, cw, ch, radius);
           ctx.clip();
 
-          // Center transform
           ctx.translate(
-            x + cellW / 2 + p.panX * cellW,
-            y + rowH / 2 + p.panY * rowH
+            x + cw / 2 + p.panX * cw,
+            y + ch / 2 + p.panY * ch
           );
           ctx.rotate((p.rotation * Math.PI) / 180);
           ctx.scale(p.flipX ? -p.scale : p.scale, p.scale);
@@ -464,17 +591,22 @@ export default function GridEditor({
           const iw = p.img.naturalWidth || 1;
           const ih = p.img.naturalHeight || 1;
           const rotSwapped = p.rotation % 180 !== 0;
-          const targetW = rotSwapped ? rowH : cellW;
-          const targetH = rotSwapped ? cellW : rowH;
-          const coverScale = Math.max(targetW / iw, targetH / ih);
-          const dw = iw * coverScale;
-          const dh = ih * coverScale;
+          const targetW = rotSwapped ? ch : cw;
+          const targetH = rotSwapped ? cw : ch;
+          const fitScale =
+            p.fitMode === 'cover'
+              ? Math.max(targetW / iw, targetH / ih)
+              : Math.min(targetW / iw, targetH / ih);
+          const dw = iw * fitScale;
+          const dh = ih * fitScale;
           ctx.drawImage(p.img, -dw / 2, -dh / 2, dw, dh);
           ctx.restore();
+
+          iOffset += iSize + gap;
         }
+        gOffset += gSize + gap;
       }
 
-      // Draw text overlays
       for (const t of texts) {
         const px = t.x * outW;
         const py = t.y * outH;
@@ -504,7 +636,6 @@ export default function GridEditor({
 
       const fileName = `GridMark_${Date.now()}.jpg`;
       const file = new File([blob], fileName, { type: 'image/jpeg' });
-
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         try {
           await navigator.share({
@@ -515,7 +646,7 @@ export default function GridEditor({
           setIsExporting(false);
           return;
         } catch {
-          // User cancelled or fallback to download
+          // Fallback to download
         }
       }
 
@@ -533,6 +664,7 @@ export default function GridEditor({
     }
   };
 
+  const selectedPhoto = selectedIdx !== null ? photos[selectedIdx] : null;
   const selectedText = texts.find((t) => t.id === selectedTextId) || null;
 
   return (
@@ -568,7 +700,7 @@ export default function GridEditor({
           <ArrowLeft className="w-5 h-5" />
         </button>
         <span className="text-sm font-extrabold">
-          {photos.length} / {MAX_PHOTOS} Foto
+          {photos.length} Foto
         </span>
         <div className="ml-auto flex items-center gap-1">
           <button
@@ -604,13 +736,14 @@ export default function GridEditor({
         </div>
       </header>
 
-      {/* Main Canvas Stage (supports dragging/zooming selected photo from anywhere) */}
+      {/* Main Canvas Stage (Full-canvas 2-finger pinch-zoom & pan for selected photo!) */}
       <div
         className="flex-1 flex items-center justify-center p-4 overflow-hidden relative touch-none"
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUp}
         onPointerCancel={handleStagePointerUp}
+        onWheel={handleWheelZoom}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             setSelectedIdx(null);
@@ -619,7 +752,7 @@ export default function GridEditor({
           }
         }}
       >
-        {photos.length === 0 ? (
+        {photos.length === 0 || !activeTemplate ? (
           <button
             onClick={() => fileInputRef.current?.click()}
             className="flex flex-col items-center justify-center gap-3 p-8 rounded-3xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-teal-500 transition max-w-xs w-full"
@@ -642,21 +775,29 @@ export default function GridEditor({
               backgroundColor: bgColor,
               padding: `${outerMargin}px`,
             }}
-            className="relative max-h-full max-w-full w-full shadow-2xl overflow-hidden flex flex-col"
+            className="relative max-h-full max-w-full w-full shadow-2xl overflow-hidden flex"
           >
             <div
-              className="flex-1 flex flex-col"
+              className={`flex-1 flex min-h-0 min-w-0 ${
+                activeTemplate.isRowFirst ? 'flex-col' : 'flex-row'
+              }`}
               style={{ gap: `${innerGap}px` }}
             >
               {(() => {
                 let idxCounter = 0;
-                return rows.map((cols, rIdx) => (
+                return activeTemplate.groups.map((itemCount, gIdx) => (
                   <div
-                    key={rIdx}
-                    className="flex-1 flex min-h-0"
-                    style={{ gap: `${innerGap}px` }}
+                    key={gIdx}
+                    style={{
+                      flexGrow: activeTemplate.groupWeights?.[gIdx] ?? 1,
+                      flexBasis: 0,
+                      gap: `${innerGap}px`,
+                    }}
+                    className={`flex min-h-0 min-w-0 ${
+                      activeTemplate.isRowFirst ? 'flex-row' : 'flex-col'
+                    }`}
                   >
-                    {Array.from({ length: cols }).map((_, cIdx) => {
+                    {Array.from({ length: itemCount }).map((_, iIdx) => {
                       const idx = idxCounter++;
                       const p = photos[idx];
                       if (!p) return null;
@@ -667,12 +808,18 @@ export default function GridEditor({
                           key={p.id}
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (gestureRef.current?.moved) return;
                             handleCellTap(idx);
                           }}
-                          style={{ borderRadius: `${cornerRadius}px` }}
-                          className={`relative flex-1 min-w-0 overflow-hidden cursor-pointer ${
+                          style={{
+                            flexGrow:
+                              activeTemplate.itemWeights?.[gIdx]?.[iIdx] ?? 1,
+                            flexBasis: 0,
+                            borderRadius: `${cornerRadius}px`,
+                          }}
+                          className={`relative min-w-0 min-h-0 overflow-hidden cursor-pointer ${
                             isSwapSrc
-                              ? 'ring-3 ring-emerald-400'
+                              ? 'ring-2 ring-emerald-400'
                               : isSel
                               ? 'ring-2 ring-sky-500'
                               : ''
@@ -685,9 +832,18 @@ export default function GridEditor({
                             style={{
                               transform: `translate(${p.panX * 100}%, ${p.panY * 100}%) rotate(${p.rotation}deg) scale(${p.flipX ? -p.scale : p.scale}, ${p.scale})`,
                             }}
-                            className="w-full h-full object-cover pointer-events-none"
+                            className={`w-full h-full pointer-events-none ${
+                              p.fitMode === 'cover'
+                                ? 'object-cover'
+                                : 'object-contain'
+                            }`}
                           />
-                          {/* Garis Bantu Sejajar Biru (khusus sel aktif saat digeser) */}
+                          {p.isLocked && (
+                            <div className="absolute top-1.5 left-1.5 p-1 rounded-md bg-black/65 text-amber-300">
+                              <Lock className="w-3 h-3" />
+                            </div>
+                          )}
+                          {/* Garis Bantu Sejajar Biru */}
                           {isSel && activeGuides.cx && (
                             <div className="pointer-events-none absolute inset-y-0 left-1/2 w-[1.5px] bg-sky-400" />
                           )}
@@ -725,14 +881,17 @@ export default function GridEditor({
                     setSelectedTextId(t.id);
                     setSelectedIdx(null);
                     setActiveTab('text');
-                    dragStateRef.current = {
+                    gestureRef.current = {
                       type: 'text',
                       idx: -1,
                       textId: t.id,
-                      startX: e.clientX,
-                      startY: e.clientY,
+                      startCenterX: e.clientX,
+                      startCenterY: e.clientY,
+                      startDist: 0,
                       origPanX: t.x,
                       origPanY: t.y,
+                      origScale: 1,
+                      moved: false,
                     };
                   }}
                   style={{
@@ -766,78 +925,106 @@ export default function GridEditor({
         )}
       </div>
 
-      {/* Contextual Selected Photo Toolbar */}
-      {selectedIdx !== null && photos[selectedIdx] && (
-        <div className="flex items-center justify-around px-2 py-2 bg-sky-600 text-white text-[11px] font-bold shrink-0">
-          <button
-            onClick={() => setSwapSourceIdx(selectedIdx)}
-            className="flex flex-col items-center gap-0.5 px-2"
-          >
-            <ArrowLeftRight className="w-4 h-4" />
-            <span>Tukar</span>
-          </button>
-          <button
-            onClick={() => replaceInputRef.current?.click()}
-            className="flex flex-col items-center gap-0.5 px-2"
-          >
-            <RefreshCw className="w-4 h-4" />
-            <span>Ganti</span>
-          </button>
-          <button
-            onClick={() =>
-              updateSelectedPhoto((p) => ({
-                ...p,
-                scale: Math.min(4, +(p.scale + 0.25).toFixed(2)),
-              }))
-            }
-            className="flex flex-col items-center gap-0.5 px-2"
-          >
-            <ZoomIn className="w-4 h-4" />
-            <span>Perbesar</span>
-          </button>
-          <button
-            onClick={() =>
-              updateSelectedPhoto((p) => ({
-                ...p,
-                scale: Math.max(0.5, +(p.scale - 0.25).toFixed(2)),
-              }))
-            }
-            className="flex flex-col items-center gap-0.5 px-2"
-          >
-            <ZoomOut className="w-4 h-4" />
-            <span>Perkecil</span>
-          </button>
-          <button
-            onClick={() =>
-              updateSelectedPhoto((p) => ({
-                ...p,
-                rotation: (p.rotation + 90) % 360,
-              }))
-            }
-            className="flex flex-col items-center gap-0.5 px-2"
-          >
-            <RotateCw className="w-4 h-4" />
-            <span>Putar</span>
-          </button>
-          <button
-            onClick={() =>
-              updateSelectedPhoto((p) => ({ ...p, flipX: !p.flipX }))
-            }
-            className="flex flex-col items-center gap-0.5 px-2"
-          >
-            <FlipHorizontal2 className="w-4 h-4" />
-            <span>Balik</span>
-          </button>
-          <button
-            onClick={() => {
-              setPhotos((prev) => prev.filter((_, i) => i !== selectedIdx));
-              setSelectedIdx(null);
-            }}
-            className="flex flex-col items-center gap-0.5 px-2 text-red-200"
-          >
-            <Trash2 className="w-4 h-4" />
-            <span>Hapus</span>
-          </button>
+      {/* Contextual Selected Photo Toolbar (matches Flutter app!) */}
+      {selectedPhoto && (
+        <div className="bg-sky-600 text-white shrink-0">
+          {/* Quick Zoom Slider so 1-finger zoom is ALSO effortless */}
+          <div className="flex items-center gap-2 px-4 pt-1.5 pb-0.5 text-[10px] font-bold">
+            <span>Zoom</span>
+            <input
+              type="range"
+              min={0.3}
+              max={5}
+              step={0.05}
+              disabled={selectedPhoto.isLocked}
+              value={selectedPhoto.scale}
+              onChange={(e) =>
+                updateSelectedPhoto((p) => ({
+                  ...p,
+                  scale: Number(e.target.value),
+                }))
+              }
+              className="flex-1 accent-white h-1"
+            />
+            <span className="w-9 text-right">
+              {selectedPhoto.scale.toFixed(1)}×
+            </span>
+          </div>
+          <div className="flex items-center justify-around px-1 py-1.5 text-[10.5px] font-bold overflow-x-auto no-scrollbar">
+            <button
+              onClick={() =>
+                updateSelectedPhoto((p) => ({ ...p, isLocked: !p.isLocked }))
+              }
+              className="flex flex-col items-center gap-0.5 px-2 shrink-0"
+            >
+              {selectedPhoto.isLocked ? (
+                <Lock className="w-4 h-4 text-amber-300" />
+              ) : (
+                <Unlock className="w-4 h-4" />
+              )}
+              <span>{selectedPhoto.isLocked ? 'Terkunci' : 'Kunci'}</span>
+            </button>
+            <button
+              onClick={() => setSwapSourceIdx(selectedIdx)}
+              className="flex flex-col items-center gap-0.5 px-2 shrink-0"
+            >
+              <ArrowLeftRight className="w-4 h-4" />
+              <span>Menukar</span>
+            </button>
+            <button
+              onClick={() => replaceInputRef.current?.click()}
+              className="flex flex-col items-center gap-0.5 px-2 shrink-0"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Ganti</span>
+            </button>
+            <button
+              onClick={() => {
+                setPhotos((prev) => prev.filter((_, i) => i !== selectedIdx));
+                setSelectedIdx(null);
+              }}
+              className="flex flex-col items-center gap-0.5 px-2 shrink-0 text-red-200"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Hapus</span>
+            </button>
+            <button
+              onClick={() =>
+                updateSelectedPhoto((p) => ({
+                  ...p,
+                  rotation: (p.rotation + 90) % 360,
+                }))
+              }
+              className="flex flex-col items-center gap-0.5 px-2 shrink-0"
+            >
+              <RotateCw className="w-4 h-4" />
+              <span>Putar</span>
+            </button>
+            <button
+              onClick={() =>
+                updateSelectedPhoto((p) => ({ ...p, flipX: !p.flipX }))
+              }
+              className="flex flex-col items-center gap-0.5 px-2 shrink-0"
+            >
+              <FlipHorizontal2 className="w-4 h-4" />
+              <span>Balik</span>
+            </button>
+            <button
+              onClick={() =>
+                updateSelectedPhoto((p) => ({
+                  ...p,
+                  fitMode: p.fitMode === 'cover' ? 'contain' : 'cover',
+                  panX: 0,
+                  panY: 0,
+                  scale: 1,
+                }))
+              }
+              className="flex flex-col items-center gap-0.5 px-2 shrink-0"
+            >
+              <Maximize2 className="w-4 h-4" />
+              <span>Paskan</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -849,7 +1036,7 @@ export default function GridEditor({
               ['layout', 'Tata Letak'],
               ['margin', 'Margin'],
               ['ratio', 'Rasio'],
-              ['bg', 'Latar'],
+              ['bg', 'Latar belakang'],
               ['text', 'Teks'],
             ] as [TabKey, string][]
           ).map(([k, label]) => (
@@ -869,28 +1056,34 @@ export default function GridEditor({
 
         <div className="p-3 min-h-[96px]">
           {activeTab === 'layout' && (
-            <div className="flex gap-2 overflow-x-auto no-scrollbar">
-              {[
-                ['auto', 'Otomatis'],
-                ['c2', '2 Kolom'],
-                ['c3', '3 Kolom'],
-                ['c4', '4 Kolom'],
-                ['c5', '5 Kolom'],
-                ['hero', '1 Besar + Bawah'],
-                ['strips', 'Memanjang'],
-              ].map(([id, label]) => (
-                <button
-                  key={id}
-                  onClick={() => setLayoutMode(id)}
-                  className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
-                    layoutMode === id
-                      ? 'bg-teal-500/15 border-teal-500 text-teal-500'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="flex gap-2.5 overflow-x-auto no-scrollbar items-center">
+              {templates.length === 0 ? (
+                <span className="text-xs text-slate-400">
+                  Pilih foto terlebih dahulu untuk melihat pilihan tata letak
+                </span>
+              ) : (
+                templates.map((tpl, idx) => (
+                  <button
+                    key={tpl.id}
+                    onClick={() => setTemplateIndex(idx)}
+                    className="flex flex-col items-center gap-1 shrink-0"
+                  >
+                    <TemplateWireframe
+                      tpl={tpl}
+                      active={idx === templateIndex}
+                    />
+                    <span
+                      className={`text-[10px] font-bold max-w-[60px] truncate ${
+                        idx === templateIndex
+                          ? 'text-teal-500'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {tpl.name}
+                    </span>
+                  </button>
+                ))
+              )}
             </div>
           )}
 

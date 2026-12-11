@@ -79,6 +79,11 @@ export default function FotoMarkCamera({
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const pinchRef = useRef<{
+    pointers: Map<number, { x: number; y: number }>;
+    startDist: number;
+    startZoom: number;
+  }>({ pointers: new Map(), startDist: 0, startZoom: 1 });
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -471,8 +476,36 @@ export default function FotoMarkCamera({
         </div>
       </header>
 
-      {/* Viewfinder */}
-      <div className="flex-1 bg-black relative flex items-center justify-center overflow-hidden">
+      {/* Viewfinder (supports 2-finger pinch-to-zoom!) */}
+      <div
+        className="flex-1 bg-black relative flex items-center justify-center overflow-hidden touch-none"
+        onPointerDown={(e) => {
+          const p = pinchRef.current;
+          p.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (p.pointers.size === 2) {
+            const pts = Array.from(p.pointers.values());
+            p.startDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+            p.startZoom = zoom;
+          }
+        }}
+        onPointerMove={(e) => {
+          const p = pinchRef.current;
+          if (!p.pointers.has(e.pointerId)) return;
+          p.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (p.pointers.size === 2 && p.startDist > 10) {
+            const pts = Array.from(p.pointers.values());
+            const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+            const next = Math.min(5, Math.max(1, p.startZoom * (dist / p.startDist)));
+            setZoom(+next.toFixed(2));
+          }
+        }}
+        onPointerUp={(e) => {
+          pinchRef.current.pointers.delete(e.pointerId);
+        }}
+        onPointerCancel={(e) => {
+          pinchRef.current.pointers.delete(e.pointerId);
+        }}
+      >
         <div
           style={
             activeAspect.ratio
