@@ -13,6 +13,8 @@ const bool kIsStoreBuild =
 const String kVersionJsonUrl =
     'https://raw.githubusercontent.com/ZenLloyd/Grid-Timemark-CSO/main/version.json';
 const String kDefaultApkDownloadUrl =
+    'https://github.com/ZenLloyd/Grid-Timemark-CSO/releases/download/latest/Grid_TimeMark_alpha.apk';
+const String kFallbackApkDownloadUrl =
     'https://raw.githubusercontent.com/ZenLloyd/Grid-Timemark-CSO/main/Grid_TimeMark_alpha.apk';
 
 class UpdateChangelogItem {
@@ -153,84 +155,188 @@ class AppUpdateService {
     return trimmed;
   }
 
-  /// Mengunduh file APK pembaruan langsung di dalam aplikasi dengan progress bar real-time
-  /// dan timeout anti-macet (tidak pernah muter terus jika koneksi tersendat).
+  /// Mengunduh file APK pembaruan langsung di dalam aplikasi dengan:
+  /// - Auto-resume HTTP Range (`206 Partial Content`) hingga 6x jika koneksi seluler putus tengah jalan.
+  /// - Timeout anti-macet 20 detik per paket agar tidak pernah muter selamanya.
+  /// - Mirror cadangan otomatis jika server utama gagal diakses.
   static Future<String> downloadApk({
     required String url,
     required void Function(int receivedBytes, int totalBytes) onProgress,
     bool Function()? isCancelled,
   }) async {
-    final directUrl = _normalizeDirectApkUrl(url);
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 18)
-      ..idleTimeout = const Duration(seconds: 20);
-    IOSink? sink;
-    try {
-      final uri = Uri.parse(directUrl);
-      final request = await client
-          .getUrl(uri)
-          .timeout(const Duration(seconds: 20));
-      request.followRedirects = true;
-      request.maxRedirects = 8;
-      request.headers.set(HttpHeaders.userAgentHeader, 'GridTimeMark-Updater/1.2');
-      request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
-      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    final primaryUrl = _normalizeDirectApkUrl(url);
+    final List<String> candidateUrls = [
+      primaryUrl,
+      if (primaryUrl != kDefaultApkDownloadUrl) kDefaultApkDownloadUrl,
+      if (primaryUrl != kFallbackApkDownloadUrl) kFallbackApkDownloadUrl,
+    ];
 
-      final response =
-          await request.close().timeout(const Duration(seconds: 20));
-      if (response.statusCode != 200) {
-        throw HttpException(
-          'Server menolak unduhan (HTTP ${response.statusCode})',
+    Object? lastError;
+    for (final candidateUrl in candidateUrls) {
+      if (isCancelled != null && isCancelled()) {
+        throw Exception('Unduhan dibatalkan');
+      }
+      try {
+        return await _downloadApkWithResume(
+          url: candidateUrl,
+          onProgress: onProgress,
+          isCancelled: isCancelled,
         );
-      }
-
-      final totalBytes = response.contentLength;
-      final tempDir = await getTemporaryDirectory();
-      final outFile = File('${tempDir.path}/Grid_TimeMark_update.apk');
-      if (await outFile.exists()) {
-        await outFile.delete();
-      }
-
-      final fileSink = outFile.openWrite();
-      sink = fileSink;
-      int receivedBytes = 0;
-
-      // Per-chunk stall timeout 20 detik: jika koneksi berhenti mengalir,
-      // langsung lempar error agar tidak muter selamanya di HP Android.
-      await for (final chunk
-          in response.timeout(const Duration(seconds: 20))) {
+      } catch (e) {
         if (isCancelled != null && isCancelled()) {
-          await fileSink.close();
-          sink = null;
-          if (await outFile.exists()) {
-            await outFile.delete();
-          }
-          throw Exception('Unduhan dibatalkan');
+          rethrow;
         }
-        fileSink.add(chunk);
-        receivedBytes += chunk.length;
-        onProgress(receivedBytes, totalBytes);
+        lastError = e;
+        debugPrint('Mirror gagal ($candidateUrl): $e');
       }
-
-      await fileSink.flush();
-      await fileSink.close();
-      sink = null;
-
-      final stat = await outFile.stat();
-      if (stat.size < 1024 * 100) {
-        throw Exception('File APK yang diunduh terlalu kecil atau korup');
-      }
-      if (totalBytes > 0 && stat.size < totalBytes) {
-        throw Exception(
-          'Unduhan terputus (${(stat.size / (1024 * 1024)).toStringAsFixed(1)} / ${(totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB). Silakan coba lagi.',
-        );
-      }
-
-      return outFile.path;
-    } finally {
-      await sink?.close();
-      client.close(force: true);
     }
+
+    throw lastError ?? Exception('Gagal mengunduh pembaruan');
+  }
+
+  static Future<String> _downloadApkWithResume({
+    required String url,
+    required void Function(int receivedBytes, int totalBytes) onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    const int maxAttempts = 6;
+    final tempDir = await getTemporaryDirectory();
+    final outFile = File('${tempDir.path}/Grid_TimeMark_update.apk');
+    if (await outFile.exists()) {
+      await outFile.delete();
+    }
+
+    int receivedBytes = 0;
+    int totalBytes = -1;
+    Object? lastError;
+
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (isCancelled != null && isCancelled()) {
+        if (await outFile.exists()) await outFile.delete();
+        throw Exception('Unduhan dibatalkan');
+      }
+
+      // Selalu sinkronkan offset resume dengan ukuran aktual file di disk
+      // agar tidak pernah ada byte terpotong atau duplikat.
+      receivedBytes = await outFile.exists() ? await outFile.length() : 0;
+
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 18)
+        ..idleTimeout = const Duration(seconds: 22);
+      IOSink? sink;
+      bool fatalHttpStatus = false;
+      try {
+        final uri = Uri.parse(url);
+        final request =
+            await client.getUrl(uri).timeout(const Duration(seconds: 20));
+        request.followRedirects = true;
+        request.maxRedirects = 8;
+        request.headers
+            .set(HttpHeaders.userAgentHeader, 'GridTimeMark-Updater/1.2');
+        request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+        if (receivedBytes > 0) {
+          request.headers
+              .set(HttpHeaders.rangeHeader, 'bytes=$receivedBytes-');
+        }
+
+        final response =
+            await request.close().timeout(const Duration(seconds: 20));
+
+        if (response.statusCode == 206) {
+          // Server mendukung HTTP Range resume — lanjutkan append dari byte terakhir!
+          if (totalBytes <= 0) {
+            final contentRange =
+                response.headers.value(HttpHeaders.contentRangeHeader);
+            final totalMatch =
+                RegExp(r'/(\d+)$').firstMatch(contentRange ?? '');
+            if (totalMatch != null) {
+              totalBytes = int.tryParse(totalMatch.group(1)!) ?? -1;
+            } else if (response.contentLength > 0) {
+              totalBytes = receivedBytes + response.contentLength;
+            }
+          }
+          sink = outFile.openWrite(mode: FileMode.append);
+        } else if (response.statusCode == 200) {
+          // Server mengirim ulang penuh dari byte 0
+          receivedBytes = 0;
+          totalBytes = response.contentLength;
+          sink = outFile.openWrite(mode: FileMode.write);
+        } else if (response.statusCode == 416 &&
+            totalBytes > 0 &&
+            receivedBytes >= totalBytes) {
+          // File sudah selesai 100% pada percobaan sebelumnya
+          break;
+        } else {
+          if (response.statusCode == 404 || response.statusCode == 403) {
+            fatalHttpStatus = true;
+          }
+          throw HttpException(
+            'Server menolak unduhan (HTTP ${response.statusCode})',
+          );
+        }
+
+        final fileSink = sink;
+        await for (final chunk
+            in response.timeout(const Duration(seconds: 20))) {
+          if (isCancelled != null && isCancelled()) {
+            await fileSink.close();
+            sink = null;
+            if (await outFile.exists()) await outFile.delete();
+            throw Exception('Unduhan dibatalkan');
+          }
+          fileSink.add(chunk);
+          receivedBytes += chunk.length;
+          onProgress(receivedBytes, totalBytes);
+        }
+
+        await fileSink.flush();
+        await fileSink.close();
+        sink = null;
+
+        if (totalBytes <= 0 || receivedBytes >= totalBytes) {
+          break;
+        }
+        lastError = HttpException(
+          'Unduhan terputus di ${(receivedBytes / (1024 * 1024)).toStringAsFixed(1)} MB',
+        );
+      } catch (e) {
+        if (isCancelled != null && isCancelled()) {
+          rethrow;
+        }
+        lastError = e;
+        debugPrint('Attempt $attempt gagal di $receivedBytes bytes: $e');
+        if (fatalHttpStatus) {
+          break;
+        }
+        if (attempt < maxAttempts) {
+          await Future.delayed(Duration(milliseconds: 700 * attempt));
+        }
+      } finally {
+        try {
+          await sink?.flush();
+          await sink?.close();
+        } catch (_) {}
+        client.close(force: true);
+      }
+    }
+
+    if (!await outFile.exists()) {
+      throw lastError ?? Exception('Gagal mengunduh file APK');
+    }
+
+    final stat = await outFile.stat();
+    if (stat.size < 1024 * 100) {
+      throw lastError ??
+          Exception('File APK yang diunduh terlalu kecil atau korup');
+    }
+    if (totalBytes > 0 && stat.size < totalBytes) {
+      throw lastError ??
+          Exception(
+            'Unduhan terputus (${(stat.size / (1024 * 1024)).toStringAsFixed(1)} / ${(totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB). Silakan coba lagi.',
+          );
+    }
+
+    return outFile.path;
   }
 
   /// Membuka link APK langsung di Browser HP sebagai jalur cadangan 100% aman.

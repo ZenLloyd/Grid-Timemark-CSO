@@ -1,0 +1,41 @@
+name: Publish APK to GitHub Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'Grid_TimeMark_alpha.apk'
+      - 'version.json'
+      - '.github/workflows/publish-apk-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Publish APK to latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -f "Grid_TimeMark_alpha.apk" ]; then
+            echo "Grid_TimeMark_alpha.apk not found"
+            exit 1
+          fi
+          VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('version.json','utf8')).version || 'latest')")
+          NOTES="Rilis otomatis Grid & TimeMark v${VERSION} (Direct APK untuk Auto-Update)."
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest Grid_TimeMark_alpha.apk --clobber
+            gh release edit latest --title "Grid & TimeMark v${VERSION}" --notes "${NOTES}"
+          else
+            gh release create latest Grid_TimeMark_alpha.apk --title "Grid & TimeMark v${VERSION}" --notes "${NOTES}" --latest
+          fi
