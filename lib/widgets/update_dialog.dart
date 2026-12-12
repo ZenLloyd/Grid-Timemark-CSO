@@ -40,11 +40,19 @@ class _UpdateDialogState extends State<UpdateDialog> {
     });
 
     try {
+      int lastUiUpdateMs = 0;
       final path = await AppUpdateService.downloadApk(
         url: widget.updateInfo.apkUrl,
         isCancelled: () => _isCancelled,
         onProgress: (received, total) {
           if (!mounted) return;
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          // Throttle setState ke 150ms agar UI tidak berat/macet oleh ribuan TCP chunk
+          if (nowMs - lastUiUpdateMs < 150 &&
+              (total <= 0 || received < total)) {
+            return;
+          }
+          lastUiUpdateMs = nowMs;
           setState(() {
             _receivedBytes = received;
             _totalBytes = total;
@@ -391,7 +399,23 @@ class _UpdateDialogState extends State<UpdateDialog> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    if (_isDownloading)
+                    if (_isDownloading) ...[
+                      TextButton(
+                        onPressed: () {
+                          setState(() {
+                            _isCancelled = true;
+                          });
+                          AppUpdateService.openInBrowser(info.apkUrl)
+                              .catchError((_) {});
+                        },
+                        child: Text(
+                          'Lewat Browser',
+                          style: TextStyle(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
                       TextButton(
                         onPressed: () {
                           setState(() {
@@ -405,8 +429,23 @@ class _UpdateDialogState extends State<UpdateDialog> {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                      )
-                    else ...[
+                      ),
+                    ] else ...[
+                      if (_errorMessage != null)
+                        TextButton(
+                          onPressed: () {
+                            AppUpdateService.openInBrowser(info.apkUrl)
+                                .catchError((_) {});
+                          },
+                          child: Text(
+                            'Unduh via Browser',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.primary,
+                            ),
+                          ),
+                        ),
                       if (!info.forceUpdate)
                         TextButton(
                           onPressed: () => Navigator.pop(context),

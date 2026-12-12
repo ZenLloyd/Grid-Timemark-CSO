@@ -18,7 +18,7 @@ void main() {
 
     final newerInfo = AppUpdateInfo.fromJson({
       ...map,
-      'version': '1.2.0',
+      'version': '1.3.0',
       'buildNumber': kCurrentBuildNumber + 1,
     });
     expect(newerInfo.isUpdateAvailable, isTrue);

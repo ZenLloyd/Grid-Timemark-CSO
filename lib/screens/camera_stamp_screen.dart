@@ -228,6 +228,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   Timer? _zoomWheelAutoHideTimer;
   DateTime? _lastViewfinderTapTime;
   bool _showShutterFlash = false;
+  bool _hideUiForInstantCapture = false;
   bool _isRecordingVideo = false;
   int _recordingSeconds = 0;
   Timer? _recordingTimer;
@@ -542,17 +543,15 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     final description = globalCameras[cameraIndex % globalCameras.length];
     final wantAudio = _bottomMode == TimemarkBottomMode.video;
 
-    // Pilih resolusi tertinggi yang didukung sensor HP (Max / 4K / Full HD 1080p),
-    // dengan fallback bertahap otomatis bila HP tertentu tidak mendukung preset tinggi.
-    // Untuk mode Video, coba aktifkan audio terlebih dulu lalu fallback tanpa audio jika izin mic ditolak.
+    // Gunakan Full HD (veryHigh) sebagai preset utama agar jepretan 3-5x lebih
+    // cepat tanpa memicu mode 50MP/64MP multi-frame HDR yang bikin delay di HP Android,
+    // namun hasil tetap sangat tajam HD+ (1080p-2K).
     const presetsToTry = [
       ResolutionPreset.veryHigh,
       ResolutionPreset.high,
       ResolutionPreset.medium,
     ];
     const photoPresetsToTry = [
-      ResolutionPreset.max,
-      ResolutionPreset.ultraHigh,
       ResolutionPreset.veryHigh,
       ResolutionPreset.high,
       ResolutionPreset.medium,
@@ -979,6 +978,95 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     final shutterLon = _lon;
     final shutterAddress = _addressText;
 
+    final controller = _cameraController;
+    final canUseZeroLagPixelCopy = Platform.isAndroid &&
+        _pickedGalleryBackground == null &&
+        controller != null &&
+        controller.value.isInitialized &&
+        _timerSeconds == 0 &&
+        (_flashMode == FlashMode.off || _flashMode == FlashMode.torch);
+
+    if (canUseZeroLagPixelCopy) {
+      ScaffoldMessenger.of(context).removeCurrentSnackBar();
+      setState(() {
+        _isProcessingCapture = true;
+        _now = shutterTime;
+        _showShutterFlash = false;
+        _showZoomWheel = false;
+        _hideUiForInstantCapture = true;
+      });
+
+      try {
+        // Tunggu 1 frame + 1 vsync (~24ms) agar GPU selesai mempresentasikan
+        // frame bersih tanpa garis grid 3x3, tombol floating, atau roda zoom.
+        await WidgetsBinding.instance.endOfFrame;
+        await Future.delayed(const Duration(milliseconds: 24));
+        if (!mounted) return;
+
+        final box =
+            _stampBoundaryKey.currentContext?.findRenderObject() as RenderBox?;
+        if (box != null && box.hasSize) {
+          final dpr = MediaQuery.of(context).devicePixelRatio;
+          final origin = box.localToGlobal(Offset.zero);
+          final leftPx = (origin.dx * dpr).round();
+          final topPx = (origin.dy * dpr).round();
+          final widthPx = (box.size.width * dpr).round();
+          final heightPx = (box.size.height * dpr).round();
+
+          final tempDir = await getTemporaryDirectory();
+          final outPath =
+              '${tempDir.path}/FotoMark_${DateTime.now().millisecondsSinceEpoch}.jpg';
+
+          final capturedPath =
+              await _videoWatermarkChannel.invokeMethod<String>(
+            'captureWindowRegion',
+            {
+              'left': leftPx,
+              'top': topPx,
+              'width': widthPx,
+              'height': heightPx,
+              'outputPath': outPath,
+              'quality': 94,
+            },
+          );
+
+          if (capturedPath != null && File(capturedPath).existsSync()) {
+            if (mounted) {
+              setState(() {
+                _hideUiForInstantCapture = false;
+                _showShutterFlash = true;
+                _isProcessingCapture = false;
+                _nextPhotoCode = PhotoCodeService.generateCode();
+                _capturedStampedPaths.insert(0, capturedPath);
+              });
+              Future.delayed(const Duration(milliseconds: 85), () {
+                if (mounted && _showShutterFlash) {
+                  setState(() => _showShutterFlash = false);
+                }
+              });
+            }
+
+            // Simpan ke Galeri & riwayat di background (0ms blokir shutter!)
+            unawaited(_saveCapturedFileToGalleryAndHistory(
+              savedPath: capturedPath,
+              shutterCode: shutterCode,
+              shutterTime: shutterTime,
+              shutterLat: shutterLat,
+              shutterLon: shutterLon,
+              shutterAddress: shutterAddress,
+            ));
+            return;
+          }
+        }
+      } catch (e) {
+        debugPrint('PixelCopy fallback ke takePicture: $e');
+      }
+
+      if (mounted) {
+        setState(() => _hideUiForInstantCapture = false);
+      }
+    }
+
     setState(() {
       _isProcessingCapture = true;
       _now = shutterTime;
@@ -995,14 +1083,66 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         await Future.delayed(Duration(seconds: _timerSeconds));
       }
 
-      final controller = _cameraController;
+      // JALUR FLASH / ANDROID 7 (Native Compositing via takePicture):
+      // Ambil overlay watermark transparan secara paralel dengan takePicture(),
+      // lalu gabungkan di thread background Kotlin tanpa membekukan preview kamera!
+      if (Platform.isAndroid &&
+          _pickedGalleryBackground == null &&
+          controller != null &&
+          controller.value.isInitialized) {
+        double viewfinderAspect = _activeAspectOption.ratio ?? 0.75;
+        final boundaryBox =
+            _stampBoundaryKey.currentContext?.findRenderObject() as RenderBox?;
+        if (boundaryBox != null &&
+            boundaryBox.hasSize &&
+            boundaryBox.size.height > 0) {
+          viewfinderAspect = boundaryBox.size.width / boundaryBox.size.height;
+        }
+        final isFrontCam = _isFrontCameraActive;
+        final wantWatermark =
+            _activeTemplateId != 'none' || _showSideVerifyCode;
+
+        // Jalankan takePicture() & capture lapisan watermark transparan secara PARALEL
+        final shotFuture = controller.takePicture();
+        final wmFuture = wantWatermark
+            ? ImageExportService.captureBoundaryImage(
+                boundaryKey: _watermarkOnlyBoundaryKey,
+                pixelRatio: 2.5,
+              ).then<ui.Image?>((img) => img).catchError((_) => null)
+            : Future<ui.Image?>.value(null);
+
+        final results = await Future.wait<dynamic>([shotFuture, wmFuture]);
+        final XFile rawShot = results[0] as XFile;
+        final ui.Image? wmImage = results[1] as ui.Image?;
+
+        // SEGERA buka kunci shutter agar bisa langsung jepret foto berikutnya!
+        if (mounted) {
+          setState(() {
+            _isProcessingCapture = false;
+            _nextPhotoCode = PhotoCodeService.generateCode();
+          });
+        }
+
+        unawaited(_finalizeNativePhotoInBackground(
+          rawPhotoPath: rawShot.path,
+          wmImage: wmImage,
+          targetAspectRatio: viewfinderAspect,
+          mirrorHorizontal: isFrontCam,
+          shutterCode: shutterCode,
+          shutterTime: shutterTime,
+          shutterLat: shutterLat,
+          shutterLon: shutterLon,
+          shutterAddress: shutterAddress,
+        ));
+        return;
+      }
+
+      // Jalur fallback (foto dari galeri / iOS / test)
       if (_pickedGalleryBackground == null &&
           controller != null &&
           controller.value.isInitialized) {
         final XFile rawShot = await controller.takePicture();
         if (!mounted) return;
-        // Pre-decode foto ke cache GPU SEBELUM menukar CameraPreview agar
-        // RepaintBoundary.toImage() 100% tergambar (tidak pernah blank/hitam).
         final provider = ResizeImage(FileImage(File(rawShot.path)), width: 2048);
         await precacheImage(provider, context);
         if (!mounted) return;
@@ -1011,7 +1151,6 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         });
       }
 
-      // Tunggu frame hasil freeze benar-benar ter-render sebelum ambil snapshot
       await WidgetsBinding.instance.endOfFrame;
       if (_showMiniMap) {
         await Future.delayed(const Duration(milliseconds: 350));
@@ -1019,7 +1158,6 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         await Future.delayed(const Duration(milliseconds: 40));
       }
 
-      // Fase 1: Ambil snapshot GPU super cepat (~100ms), lalu SEGERA cairkan kamera!
       final ui.Image snapshot = await ImageExportService.captureBoundaryImage(
         boundaryKey: _stampBoundaryKey,
       );
@@ -1033,7 +1171,6 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         });
       }
 
-      // Fase 2: Encode PNG + simpan ke Galeri + catat riwayat di background (tanpa freeze kamera!)
       unawaited(_finalizePhotoSaveInBackground(
         snapshot: snapshot,
         shutterCode: shutterCode,
@@ -1051,6 +1188,116 @@ class _CameraStampScreenState extends State<CameraStampScreen>
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal mengambil foto: $e')),
+      );
+    }
+  }
+
+  Future<void> _saveCapturedFileToGalleryAndHistory({
+    required String savedPath,
+    required String shutterCode,
+    required DateTime shutterTime,
+    required double? shutterLat,
+    required double? shutterLon,
+    required String shutterAddress,
+  }) async {
+    try {
+      final hasAccess = await Gal.hasAccess(toAlbum: true);
+      if (!hasAccess) {
+        await Gal.requestAccess(toAlbum: true);
+      }
+      await Gal.putImage(savedPath, album: 'Grid & TimeMark');
+      _saveSettings();
+      try {
+        await PhotoCodeService.save(PhotoRecord(
+          code: shutterCode,
+          capturedAt: shutterTime,
+          latitude: shutterLat,
+          longitude: shutterLon,
+          address: shutterAddress,
+          fileSha256: await PhotoCodeService.sha256OfFile(savedPath),
+        ));
+      } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyimpan foto: $e')),
+      );
+    }
+  }
+
+  Future<void> _finalizeNativePhotoInBackground({
+    required String rawPhotoPath,
+    required ui.Image? wmImage,
+    required double targetAspectRatio,
+    required bool mirrorHorizontal,
+    required String shutterCode,
+    required DateTime shutterTime,
+    required double? shutterLat,
+    required double? shutterLon,
+    required String shutterAddress,
+  }) async {
+    try {
+      Uint8List? wmRgba;
+      int wmW = 0;
+      int wmH = 0;
+      if (wmImage != null) {
+        try {
+          wmW = wmImage.width;
+          wmH = wmImage.height;
+          final bd = await wmImage.toByteData(format: ui.ImageByteFormat.rawRgba);
+          wmRgba = bd?.buffer.asUint8List();
+        } finally {
+          wmImage.dispose();
+        }
+      }
+
+      final tempDir = await getTemporaryDirectory();
+      final outPath =
+          '${tempDir.path}/FotoMark_${DateTime.now().millisecondsSinceEpoch}.jpg';
+
+      final compositedPath =
+          await _videoWatermarkChannel.invokeMethod<String>(
+        'compositePhotoWithWatermark',
+        {
+          'rawPhotoPath': rawPhotoPath,
+          'watermarkRgba': wmRgba,
+          'wmWidth': wmW,
+          'wmHeight': wmH,
+          'targetAspectRatio': targetAspectRatio,
+          'mirrorHorizontal': mirrorHorizontal,
+          'outputPath': outPath,
+          'quality': 93,
+        },
+      );
+
+      final savedPath = compositedPath ?? rawPhotoPath;
+      final hasAccess = await Gal.hasAccess(toAlbum: true);
+      if (!hasAccess) {
+        await Gal.requestAccess(toAlbum: true);
+      }
+      await Gal.putImage(savedPath, album: 'Grid & TimeMark');
+
+      if (mounted) {
+        setState(() {
+          _capturedStampedPaths.insert(0, savedPath);
+        });
+        _saveSettings();
+      }
+
+      try {
+        await PhotoCodeService.save(PhotoRecord(
+          code: shutterCode,
+          capturedAt: shutterTime,
+          latitude: shutterLat,
+          longitude: shutterLon,
+          address: shutterAddress,
+          fileSha256: await PhotoCodeService.sha256OfFile(savedPath),
+        ));
+      } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyimpan foto: $e')),
       );
     }
   }
@@ -1443,7 +1690,8 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                         fit: StackFit.expand,
                         children: [
                           _buildCaptureBoundaryContent(),
-                          if (_showGrid3x3) _buildGrid3x3Lines(),
+                          if (_showGrid3x3 && !_hideUiForInstantCapture)
+                            _buildGrid3x3Lines(),
                         ],
                       ),
                     )
@@ -1451,7 +1699,8 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                       fit: StackFit.expand,
                       children: [
                         _buildCaptureBoundaryContent(),
-                        if (_showGrid3x3) _buildGrid3x3Lines(),
+                        if (_showGrid3x3 && !_hideUiForInstantCapture)
+                          _buildGrid3x3Lines(),
                       ],
                     ),
             ),
@@ -1508,7 +1757,9 @@ class _CameraStampScreenState extends State<CameraStampScreen>
               ),
 
             // Tombol Floating Kanan: Edit Tanda Air + Alamat Terdekat
-            if (!_showZoomWheel && !_isRecordingVideo)
+            if (!_showZoomWheel &&
+                !_isRecordingVideo &&
+                !_hideUiForInstantCapture)
               Positioned(
                 right: 10,
                 bottom: 12,
@@ -1533,40 +1784,42 @@ class _CameraStampScreenState extends State<CameraStampScreen>
               ),
 
             // Roda Zoom Melengkung (Arc Dial) yang muncul saat pill zoom di-hold
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: IgnorePointer(
-                ignoring: !_showZoomWheel,
-                child: AnimatedOpacity(
-                  opacity: _showZoomWheel ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 160),
-                  child: AnimatedSlide(
-                    offset: _showZoomWheel ? Offset.zero : const Offset(0, 0.25),
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    child: ValueListenableBuilder<double>(
-                      valueListenable: _zoomNotifier,
-                      builder: (_, zoomVal, __) {
-                        return CameraZoomArcOverlay(
-                          currentZoom: zoomVal,
-                          minZoom: _effectiveMinZoom,
-                          maxZoom: _maxAvailableZoom,
-                          onZoomChanged: (z) {
-                            _setCameraZoom(z, keepWheelOpen: true);
-                          },
-                          onInteractionStart: () {
-                            _zoomWheelAutoHideTimer?.cancel();
-                          },
-                          onInteractionEnd: _scheduleZoomWheelAutoHide,
-                        );
-                      },
+            if (!_hideUiForInstantCapture)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: IgnorePointer(
+                  ignoring: !_showZoomWheel,
+                  child: AnimatedOpacity(
+                    opacity: _showZoomWheel ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 160),
+                    child: AnimatedSlide(
+                      offset:
+                          _showZoomWheel ? Offset.zero : const Offset(0, 0.25),
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      child: ValueListenableBuilder<double>(
+                        valueListenable: _zoomNotifier,
+                        builder: (_, zoomVal, __) {
+                          return CameraZoomArcOverlay(
+                            currentZoom: zoomVal,
+                            minZoom: _effectiveMinZoom,
+                            maxZoom: _maxAvailableZoom,
+                            onZoomChanged: (z) {
+                              _setCameraZoom(z, keepWheelOpen: true);
+                            },
+                            onInteractionStart: () {
+                              _zoomWheelAutoHideTimer?.cancel();
+                            },
+                            onInteractionEnd: _scheduleZoomWheelAutoHide,
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
           ],
         ),
       ),

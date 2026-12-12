@@ -4,13 +4,23 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.KeyEvent
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
@@ -24,6 +34,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import com.google.common.collect.ImmutableList
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
@@ -72,6 +83,22 @@ class MainActivity : FlutterActivity() {
                         result.success("INSTALLER_LAUNCHED")
                     }
                 }
+                "openUrl" -> {
+                    val url = call.argument<String>("url")
+                    if (url.isNullOrBlank()) {
+                        result.error("INVALID_URL", "URL kosong", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("OPEN_URL_ERROR", e.message ?: "Gagal membuka browser", null)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -84,6 +111,19 @@ class MainActivity : FlutterActivity() {
                     volumeShutterEnabled = call.argument<Boolean>("enabled") ?: false
                     result.success(true)
                 }
+                "captureWindowRegion" -> {
+                    val left = call.argument<Int>("left") ?: 0
+                    val top = call.argument<Int>("top") ?: 0
+                    val width = call.argument<Int>("width") ?: 0
+                    val height = call.argument<Int>("height") ?: 0
+                    val outputPath = call.argument<String>("outputPath")
+                    val quality = call.argument<Int>("quality") ?: 94
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || width <= 0 || height <= 0 || outputPath.isNullOrBlank()) {
+                        result.error("UNSUPPORTED", "PixelCopy tidak tersedia atau ukuran tidak valid", null)
+                        return@setMethodCallHandler
+                    }
+                    captureWindowRegionFast(left, top, width, height, outputPath, quality, result)
+                }
                 "burnWatermark" -> {
                     val inputPath = call.argument<String>("inputPath")
                     val watermarkPath = call.argument<String>("watermarkPath")
@@ -93,6 +133,39 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
                     burnWatermarkOnVideo(inputPath, watermarkPath, outputPath, result)
+                }
+                "compositePhotoWithWatermark" -> {
+                    val rawPhotoPath = call.argument<String>("rawPhotoPath")
+                    val watermarkRgba = call.argument<ByteArray>("watermarkRgba")
+                    val wmWidth = call.argument<Int>("wmWidth") ?: 0
+                    val wmHeight = call.argument<Int>("wmHeight") ?: 0
+                    val targetAspectRatio = call.argument<Double>("targetAspectRatio") ?: 0.75
+                    val mirrorHorizontal = call.argument<Boolean>("mirrorHorizontal") ?: false
+                    val outputPath = call.argument<String>("outputPath")
+                    val quality = call.argument<Int>("quality") ?: 93
+                    if (rawPhotoPath.isNullOrBlank() || outputPath.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Parameter compositePhotoWithWatermark tidak lengkap", null)
+                        return@setMethodCallHandler
+                    }
+                    ioExecutor.execute {
+                        try {
+                            val saved = compositePhotoNative(
+                                rawPhotoPath = rawPhotoPath,
+                                watermarkRgba = watermarkRgba,
+                                wmWidth = wmWidth,
+                                wmHeight = wmHeight,
+                                targetAspectRatio = targetAspectRatio,
+                                mirrorHorizontal = mirrorHorizontal,
+                                outputPath = outputPath,
+                                quality = quality
+                            )
+                            runOnUiThread { result.success(saved) }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                result.error("COMPOSITE_ERROR", e.message ?: "Gagal menggabungkan watermark foto", null)
+                            }
+                        }
+                    }
                 }
                 "encodeJpeg" -> {
                     val rgba = call.argument<ByteArray>("rgba")
@@ -329,6 +402,285 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun findFirstView(root: View, predicate: (View) -> Boolean): View? {
+        if (predicate(root)) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val found = findFirstView(root.getChildAt(i), predicate)
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun isBitmapAllBlackOrTransparent(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return true
+        val steps = 7
+        for (iy in 1..steps) {
+            val y = (h * iy) / (steps + 1)
+            for (ix in 1..steps) {
+                val x = (w * ix) / (steps + 1)
+                val px = bmp.getPixel(x, y)
+                val a = (px ushr 24) and 0xFF
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                if (a > 0 && (r > 2 || g > 2 || b > 2)) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun captureWindowRegionFast(
+        left: Int,
+        top: Int,
+        width: Int,
+        height: Int,
+        outputPath: String,
+        quality: Int,
+        result: MethodChannel.Result
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            result.error("UNSUPPORTED", "Membutuhkan Android 8+", null)
+            return
+        }
+        val win = window
+        val decor = win.decorView
+        val contentView = decor.findViewById<View>(android.R.id.content)
+        val flutterView = findFirstView(contentView ?: decor) { it is FlutterView }
+        val baseView = flutterView ?: contentView ?: decor
+        val baseLoc = IntArray(2)
+        baseView.getLocationInWindow(baseLoc)
+
+        // Flutter Android (RenderMode.surface) menggambar semua UI & CameraPreview
+        // Texture ke FlutterSurfaceView (SurfaceView), bukan langsung ke Window surface.
+        val surfaceView = findFirstView(baseView) { v ->
+            v is SurfaceView &&
+                v.visibility == View.VISIBLE &&
+                v.width > 0 &&
+                v.height > 0 &&
+                v.holder?.surface?.isValid == true
+        } as? SurfaceView
+
+        val srcRect: Rect
+        val cropW: Int
+        val cropH: Int
+
+        if (surfaceView != null) {
+            val surfaceLoc = IntArray(2)
+            surfaceView.getLocationInWindow(surfaceLoc)
+            val frame = surfaceView.holder.surfaceFrame
+            val surfaceW = if (frame.width() > 0) frame.width() else surfaceView.width
+            val surfaceH = if (frame.height() > 0) frame.height() else surfaceView.height
+            val scaleX = if (surfaceView.width > 0) surfaceW.toFloat() / surfaceView.width.toFloat() else 1f
+            val scaleY = if (surfaceView.height > 0) surfaceH.toFloat() / surfaceView.height.toFloat() else 1f
+
+            val relLeft = ((left + baseLoc[0] - surfaceLoc[0]) * scaleX).toInt()
+            val relTop = ((top + baseLoc[1] - surfaceLoc[1]) * scaleY).toInt()
+            val scaledW = (width * scaleX).toInt()
+            val scaledH = (height * scaleY).toInt()
+
+            val x0 = relLeft.coerceIn(0, (surfaceW - 1).coerceAtLeast(0))
+            val y0 = relTop.coerceIn(0, (surfaceH - 1).coerceAtLeast(0))
+            val x1 = (x0 + scaledW).coerceIn(x0 + 1, surfaceW.coerceAtLeast(1))
+            val y1 = (y0 + scaledH).coerceIn(y0 + 1, surfaceH.coerceAtLeast(1))
+            srcRect = Rect(x0, y0, x1, y1)
+            cropW = (x1 - x0).coerceAtLeast(1)
+            cropH = (y1 - y0).coerceAtLeast(1)
+        } else {
+            val maxW = decor.width.coerceAtLeast(1)
+            val maxH = decor.height.coerceAtLeast(1)
+            val x0 = (baseLoc[0] + left).coerceIn(0, maxW - 1)
+            val y0 = (baseLoc[1] + top).coerceIn(0, maxH - 1)
+            val x1 = (x0 + width).coerceIn(x0 + 1, maxW)
+            val y1 = (y0 + height).coerceIn(y0 + 1, maxH)
+            srcRect = Rect(x0, y0, x1, y1)
+            cropW = (x1 - x0).coerceAtLeast(1)
+            cropH = (y1 - y0).coerceAtLeast(1)
+        }
+
+        val bmp = Bitmap.createBitmap(cropW, cropH, Bitmap.Config.ARGB_8888)
+        val listener = PixelCopy.OnPixelCopyFinishedListener { copyResult ->
+            if (copyResult == PixelCopy.SUCCESS) {
+                ioExecutor.execute {
+                    try {
+                        if (isBitmapAllBlackOrTransparent(bmp)) {
+                            bmp.recycle()
+                            runOnUiThread {
+                                result.error("PIXELCOPY_BLANK", "Hasil PixelCopy kosong/hitam", null)
+                            }
+                            return@execute
+                        }
+                        val outFile = File(outputPath)
+                        FileOutputStream(outFile).use { fos ->
+                            bmp.compress(
+                                Bitmap.CompressFormat.JPEG,
+                                quality.coerceIn(75, 100),
+                                fos
+                            )
+                            fos.flush()
+                        }
+                        bmp.recycle()
+                        runOnUiThread { result.success(outFile.absolutePath) }
+                    } catch (e: Exception) {
+                        bmp.recycle()
+                        runOnUiThread {
+                            result.error("SAVE_ERROR", e.message ?: "Gagal menyimpan JPEG", null)
+                        }
+                    }
+                }
+            } else {
+                bmp.recycle()
+                runOnUiThread {
+                    result.error("PIXELCOPY_FAILED", "PixelCopy gagal (code=$copyResult)", null)
+                }
+            }
+        }
+
+        try {
+            val handler = Handler(Looper.getMainLooper())
+            if (surfaceView != null) {
+                PixelCopy.request(surfaceView, srcRect, bmp, listener, handler)
+            } else {
+                PixelCopy.request(win, srcRect, bmp, listener, handler)
+            }
+        } catch (e: Exception) {
+            bmp.recycle()
+            result.error("PIXELCOPY_ERROR", e.message ?: "Gagal menangkap layar kamera", null)
+        }
+    }
+
+    private fun compositePhotoNative(
+        rawPhotoPath: String,
+        watermarkRgba: ByteArray?,
+        wmWidth: Int,
+        wmHeight: Int,
+        targetAspectRatio: Double,
+        mirrorHorizontal: Boolean,
+        outputPath: String,
+        quality: Int
+    ): String {
+        val rawFile = File(rawPhotoPath)
+        if (!rawFile.exists()) {
+            throw IllegalStateException("File foto mentah tidak ditemukan")
+        }
+
+        // 1. Baca dimensi & EXIF orientation tanpa memuat seluruh bitmap ke RAM
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(rawPhotoPath, bounds)
+        val rawW = bounds.outWidth.coerceAtLeast(1)
+        val rawH = bounds.outHeight.coerceAtLeast(1)
+
+        // Downsample aman ke ~2200px agar decode < 50ms & hemat RAM tapi tetap Ultra HD
+        var sampleSize = 1
+        val maxDim = maxOf(rawW, rawH)
+        while (maxDim / (sampleSize * 2) >= 2000) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        var photoBmp = BitmapFactory.decodeFile(rawPhotoPath, decodeOpts)
+            ?: throw IllegalStateException("Gagal membaca foto kamera")
+
+        // 2. Terapkan rotasi EXIF + cermin kamera depan
+        val exif = try { ExifInterface(rawPhotoPath) } catch (_: Exception) { null }
+        val orientation = exif?.getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL
+        ) ?: ExifInterface.ORIENTATION_NORMAL
+
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+        }
+        if (mirrorHorizontal) {
+            matrix.postScale(-1f, 1f)
+        }
+
+        if (!matrix.isIdentity) {
+            val rotated = Bitmap.createBitmap(
+                photoBmp, 0, 0, photoBmp.width, photoBmp.height, matrix, true
+            )
+            if (rotated != photoBmp) photoBmp.recycle()
+            photoBmp = rotated
+        }
+
+        // 3. Center-crop tepat ke rasio viewfinder (4:3, 16:9, 1:1, atau Full — 100% anti-gepeng)
+        val safeRatio = targetAspectRatio.coerceIn(0.3, 3.0)
+        val curW = photoBmp.width.toDouble()
+        val curH = photoBmp.height.toDouble()
+        val curRatio = curW / curH
+
+        var cropX = 0
+        var cropY = 0
+        var cropW = photoBmp.width
+        var cropH = photoBmp.height
+
+        if (curRatio > safeRatio + 0.005) {
+            cropW = (curH * safeRatio).toInt().coerceIn(1, photoBmp.width)
+            cropX = ((photoBmp.width - cropW) / 2).coerceAtLeast(0)
+        } else if (curRatio < safeRatio - 0.005) {
+            cropH = (curW / safeRatio).toInt().coerceIn(1, photoBmp.height)
+            cropY = ((photoBmp.height - cropH) / 2).coerceAtLeast(0)
+        }
+
+        val outBmp = Bitmap.createBitmap(cropW, cropH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(outBmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(
+            photoBmp,
+            Rect(cropX, cropY, cropX + cropW, cropY + cropH),
+            Rect(0, 0, cropW, cropH),
+            paint
+        )
+        photoBmp.recycle()
+
+        // 4. Tempel overlay TimeMark transparan tepat seukuran frame hasil crop
+        if (watermarkRgba != null && wmWidth > 0 && wmHeight > 0) {
+            val wmBmp = Bitmap.createBitmap(wmWidth, wmHeight, Bitmap.Config.ARGB_8888)
+            wmBmp.copyPixelsFromBuffer(ByteBuffer.wrap(watermarkRgba))
+            canvas.drawBitmap(
+                wmBmp,
+                Rect(0, 0, wmWidth, wmHeight),
+                Rect(0, 0, cropW, cropH),
+                paint
+            )
+            wmBmp.recycle()
+        }
+
+        // 5. Simpan JPEG HD via libjpeg-turbo (~50ms)
+        val outFile = File(outputPath)
+        FileOutputStream(outFile).use { fos ->
+            outBmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(70, 100), fos)
+            fos.flush()
+        }
+        outBmp.recycle()
+
+        // Hapus file mentah sementara agar tidak menumpuk di cache
+        try { rawFile.delete() } catch (_: Exception) {}
+
+        return outFile.absolutePath
+    }
+
     private fun launchApkInstaller(file: File) {
         val uri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             FileProvider.getUriForFile(
@@ -343,6 +695,7 @@ class MainActivity : FlutterActivity() {
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(intent)

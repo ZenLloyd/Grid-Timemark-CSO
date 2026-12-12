@@ -1,29 +1,21 @@
 {
-  "version": "1.2.0",
-  "buildNumber": 11,
-  "apkUrl": "https://github.com/ZenLloyd/Grid-Timemark-CSO/raw/main/Grid_TimeMark_alpha.apk",
-  "releaseDate": "2026-12-11",
+  "version": "1.2.1",
+  "buildNumber": 12,
+  "apkUrl": "https://raw.githubusercontent.com/ZenLloyd/Grid-Timemark-CSO/main/Grid_TimeMark_alpha.apk",
+  "releaseDate": "2026-12-12",
   "forceUpdate": false,
   "changelog": [
     {
-      "title": "Kamera Foto Mark & Video TimeMark Resmi Hadir",
-      "description": "Mode Foto dan Video lengkap dengan stempel waktu, alamat GPS, koordinat, peta mini, pilihan rasio (4:3, 16:9, 1:1, Full), dan 8 templat tanda air siap pakai."
+      "title": "Jepret Foto Mark Instan (Tanpa Delay)",
+      "description": "Jepretan kamera kini instan tanpa jeda (zero-lag) dengan simpan ke galeri di latar belakang, tanpa membekukan kamera."
     },
     {
-      "title": "Rekam Video + Watermark Otomatis & Kode Video",
-      "description": "Hasil rekaman video langsung ditempel tanda air TimeMark dengan label Kode Video otomatis dan tersimpan ke Galeri."
+      "title": "Fix Auto-Update Muter Terus",
+      "description": "Unduhan pembaruan langsung lewat CDN cepat dengan timeout anti-macet, verifikasi keutuhan file, dan tombol cadangan lewat Browser."
     },
     {
-      "title": "Roda Zoom Melengkung Adaptif & Foto Lokal",
-      "description": "Tahan tombol zoom untuk roda zoom mulus sesuai lensa HP, plus pratinjau Foto Lokal untuk melihat foto & memutar video terbaru langsung di aplikasi."
-    },
-    {
-      "title": "Dark Mode, Simpan Cepat & Shortcut Volume Bawah",
-      "description": "Foto Mark kini mendukung mode gelap penuh, kompresi foto HD jauh lebih cepat, kode verifikasi aktif otomatis, dan tombol Volume Bawah bisa untuk capture."
-    },
-    {
-      "title": "Upgrade Editor Grid (Tap Instan, Garis Bantu & Zoom Bebas)",
-      "description": "Klik foto di Grid langsung responsif tanpa delay, garis bantu sejajar (Sisi & Tengah) yang bisa dimati-nyalakan, serta pinch-zoom foto dari luar kotak sel."
+      "title": "Riwayat Pembaruan per Versi",
+      "description": "Tampilan \"Apa yang Baru?\" kini ringkas hanya menampilkan versi terbaru, lengkap dengan menu Riwayat Versi Sebelumnya."
     }
   ]
 }

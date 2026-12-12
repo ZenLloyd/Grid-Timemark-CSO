@@ -5,15 +5,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-const String kCurrentAppVersion = '1.2.0';
-const int kCurrentBuildNumber = 11;
+const String kCurrentAppVersion = '1.2.1';
+const int kCurrentBuildNumber = 12;
 const bool kIsStoreBuild =
     bool.fromEnvironment('STORE_BUILD', defaultValue: false);
 
 const String kVersionJsonUrl =
     'https://raw.githubusercontent.com/ZenLloyd/Grid-Timemark-CSO/main/version.json';
 const String kDefaultApkDownloadUrl =
-    'https://github.com/ZenLloyd/Grid-Timemark-CSO/raw/main/Grid_TimeMark_alpha.apk';
+    'https://raw.githubusercontent.com/ZenLloyd/Grid-Timemark-CSO/main/Grid_TimeMark_alpha.apk';
 
 class UpdateChangelogItem {
   final String title;
@@ -140,30 +140,47 @@ class AppUpdateService {
     }
   }
 
-  /// Mengunduh file APK pembaruan langsung di dalam aplikasi dengan progress bar real-time.
+  /// Mengonversi URL `github.com/{owner}/{repo}/raw/{branch}/{path}` menjadi URL
+  /// CDN langsung `raw.githubusercontent.com/...` agar lebih cepat, tanpa redirect berantai,
+  /// dan selalu menyertakan Content-Length yang akurat.
+  static String _normalizeDirectApkUrl(String url) {
+    final trimmed = url.trim();
+    final match = RegExp(r'^https://github\.com/([^/]+)/([^/]+)/raw/(.+)$')
+        .firstMatch(trimmed);
+    if (match != null) {
+      return 'https://raw.githubusercontent.com/${match.group(1)}/${match.group(2)}/${match.group(3)}';
+    }
+    return trimmed;
+  }
+
+  /// Mengunduh file APK pembaruan langsung di dalam aplikasi dengan progress bar real-time
+  /// dan timeout anti-macet (tidak pernah muter terus jika koneksi tersendat).
   static Future<String> downloadApk({
     required String url,
     required void Function(int receivedBytes, int totalBytes) onProgress,
     bool Function()? isCancelled,
   }) async {
+    final directUrl = _normalizeDirectApkUrl(url);
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20);
+      ..connectionTimeout = const Duration(seconds: 18)
+      ..idleTimeout = const Duration(seconds: 20);
     IOSink? sink;
     try {
-      final uri = Uri.parse(
-        url.contains('?')
-            ? '$url&t=${DateTime.now().millisecondsSinceEpoch}'
-            : '$url?t=${DateTime.now().millisecondsSinceEpoch}',
-      );
-      final request = await client.getUrl(uri);
+      final uri = Uri.parse(directUrl);
+      final request = await client
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 20));
       request.followRedirects = true;
       request.maxRedirects = 8;
+      request.headers.set(HttpHeaders.userAgentHeader, 'GridTimeMark-Updater/1.2');
       request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
 
-      final response = await request.close();
+      final response =
+          await request.close().timeout(const Duration(seconds: 20));
       if (response.statusCode != 200) {
         throw HttpException(
-          'Gagal mengunduh APK (HTTP ${response.statusCode})',
+          'Server menolak unduhan (HTTP ${response.statusCode})',
         );
       }
 
@@ -178,7 +195,10 @@ class AppUpdateService {
       sink = fileSink;
       int receivedBytes = 0;
 
-      await for (final chunk in response) {
+      // Per-chunk stall timeout 20 detik: jika koneksi berhenti mengalir,
+      // langsung lempar error agar tidak muter selamanya di HP Android.
+      await for (final chunk
+          in response.timeout(const Duration(seconds: 20))) {
         if (isCancelled != null && isCancelled()) {
           await fileSink.close();
           sink = null;
@@ -197,15 +217,26 @@ class AppUpdateService {
       sink = null;
 
       final stat = await outFile.stat();
-      if (stat.size < 1024) {
-        throw Exception('File APK yang diunduh tidak valid atau korup');
+      if (stat.size < 1024 * 100) {
+        throw Exception('File APK yang diunduh terlalu kecil atau korup');
+      }
+      if (totalBytes > 0 && stat.size < totalBytes) {
+        throw Exception(
+          'Unduhan terputus (${(stat.size / (1024 * 1024)).toStringAsFixed(1)} / ${(totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB). Silakan coba lagi.',
+        );
       }
 
       return outFile.path;
     } finally {
       await sink?.close();
-      client.close();
+      client.close(force: true);
     }
+  }
+
+  /// Membuka link APK langsung di Browser HP sebagai jalur cadangan 100% aman.
+  static Future<void> openInBrowser(String url) async {
+    final directUrl = _normalizeDirectApkUrl(url);
+    await _channel.invokeMethod('openUrl', {'url': directUrl});
   }
 
   /// Memicu Android Package Installer untuk memasang file APK yang sudah diunduh.

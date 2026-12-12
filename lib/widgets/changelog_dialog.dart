@@ -20,7 +20,97 @@ class ChangelogDialog extends StatefulWidget {
 class _ChangelogDialogState extends State<ChangelogDialog> {
   late int _remainingSeconds;
   Timer? _countdownTimer;
+  bool _timerPaused = false;
   bool _dontShowAgain = false;
+  bool _showHistory = false;
+
+  static const _ChangelogRelease _latestRelease = _ChangelogRelease(
+    version: '1.2.1',
+    date: '12 Des 2026',
+    items: [
+      _ChangelogItem(
+        title: 'Jepret Foto Mark Instan (Tanpa Delay)',
+        description:
+            'Jepretan kamera kini instan tanpa jeda (zero-lag) dengan simpan ke galeri di latar belakang, tanpa membekukan kamera.',
+      ),
+      _ChangelogItem(
+        title: 'Fix Auto-Update Muter Terus',
+        description:
+            'Unduhan pembaruan langsung lewat CDN cepat dengan timeout anti-macet, verifikasi keutuhan file, dan tombol cadangan lewat Browser.',
+      ),
+      _ChangelogItem(
+        title: 'Riwayat Pembaruan per Versi',
+        description:
+            'Tampilan "Apa yang Baru?" kini ringkas hanya menampilkan versi terbaru, lengkap dengan menu Riwayat Versi Sebelumnya.',
+      ),
+    ],
+  );
+
+  static const List<_ChangelogRelease> _historyReleases = [
+    _ChangelogRelease(
+      version: '1.2.0',
+      date: '11 Des 2026',
+      items: [
+        _ChangelogItem(
+          title: 'Kamera Foto Mark & Video TimeMark Resmi Hadir',
+          description:
+              'Mode Foto dan Video lengkap dengan stempel waktu, alamat GPS, koordinat, peta mini, pilihan rasio (4:3, 16:9, 1:1, Full), dan 8 templat.',
+        ),
+        _ChangelogItem(
+          title: 'Rekam Video + Watermark Otomatis & Kode Video',
+          description:
+              'Hasil rekaman video langsung ditempel tanda air TimeMark dengan label Kode Video otomatis dan tersimpan ke Galeri.',
+        ),
+        _ChangelogItem(
+          title: 'Roda Zoom Melengkung Adaptif & Foto Lokal',
+          description:
+              'Tahan tombol zoom untuk roda zoom mulus sesuai lensa HP, plus Foto Lokal untuk melihat foto & memutar video langsung di aplikasi.',
+        ),
+        _ChangelogItem(
+          title: 'Dark Mode Penuh & Shortcut Volume Bawah',
+          description:
+              'Foto Mark mendukung mode gelap, kode verifikasi aktif otomatis, dan tombol Volume Bawah bisa dipakai untuk capture.',
+        ),
+        _ChangelogItem(
+          title: 'Upgrade Editor Grid: Tap 0ms, Garis Bantu & Zoom Bebas',
+          description:
+              'Klik foto langsung responsif tanpa delay, garis bantu sejajar (Sisi & Tengah) yang bisa dimati-nyalakan, serta pinch-zoom dari luar kotak sel.',
+        ),
+      ],
+    ),
+    _ChangelogRelease(
+      version: '1.1.6',
+      date: '23 Nov 2026',
+      items: [
+        _ChangelogItem(
+          title: 'Sistem Auto-Update In-App (Gaya OBS Studio)',
+          description:
+              'Otomatis mendeteksi pembaruan saat aplikasi dibuka lengkap dengan rincian fitur baru, pilihan Update Sekarang atau Nanti Saja.',
+        ),
+        _ChangelogItem(
+          title: 'Identitas CSO - Gardener - TIM',
+          description:
+              'Pembaruan tampilan beranda untuk tim CSO, Gardener, dan TIM.',
+        ),
+      ],
+    ),
+    _ChangelogRelease(
+      version: '1.1.5',
+      date: '14 Nov 2026',
+      items: [
+        _ChangelogItem(
+          title: 'Pentil Tarik Ukuran Teks (Resize Handle)',
+          description:
+              'Tarik pentil biru di sudut kotak teks, cubit 2 jari, atau gunakan slider di tab Ketik untuk ubah ukuran tulisan.',
+        ),
+        _ChangelogItem(
+          title: 'Katalog Grid 1–50 Foto & Anti Foto Blank',
+          description:
+              'Tata letak simetris hingga 50 foto dengan cache lokal otomatis dan ekspor galeri HD.',
+        ),
+      ],
+    ),
+  ];
 
   @override
   void initState() {
@@ -31,7 +121,7 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
 
   void _startTimer() {
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
+      if (!mounted || _timerPaused) {
         timer.cancel();
         return;
       }
@@ -46,11 +136,19 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
     });
   }
 
+  void _pauseAutoClose() {
+    if (!_timerPaused) {
+      _countdownTimer?.cancel();
+      _timerPaused = true;
+    }
+  }
+
   Future<void> _savePreferenceIfChecked() async {
     if (_dontShowAgain) {
       try {
         final dir = await getApplicationDocumentsDirectory();
-        final file = File('${dir.path}/hide_changelog_${widget.versionKey}.txt');
+        final file =
+            File('${dir.path}/hide_changelog_${widget.versionKey}.txt');
         await file.writeAsString('hidden');
       } catch (_) {}
     }
@@ -82,88 +180,52 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
     super.dispose();
   }
 
+  Widget _buildBulletItem(ColorScheme scheme, _ChangelogItem item,
+      {bool muted = false}) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          margin: const EdgeInsets.only(top: 7),
+          width: muted ? 5.5 : 6.5,
+          height: muted ? 5.5 : 6.5,
+          decoration: BoxDecoration(
+            color: muted ? scheme.onSurfaceVariant : scheme.primary,
+            shape: BoxShape.circle,
+          ),
+        ),
+        const SizedBox(width: 11),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                item.title,
+                style: TextStyle(
+                  fontSize: muted ? 12.5 : 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: muted ? scheme.onSurface.withValues(alpha: 0.85) : null,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                item.description,
+                style: TextStyle(
+                  fontSize: muted ? 11.5 : 12,
+                  color: scheme.onSurfaceVariant,
+                  height: 1.35,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-
-    const items = [
-      _ChangelogItem(
-        title: 'Kamera Foto Mark & Video TimeMark Resmi Hadir',
-        description: 'Mode Foto dan Video lengkap dengan stempel waktu, alamat GPS, koordinat, peta mini, pilihan rasio (4:3, 16:9, 1:1, Full), dan 8 templat tanda air siap pakai.',
-      ),
-      _ChangelogItem(
-        title: 'Rekam Video + Watermark Otomatis & Kode Video',
-        description: 'Hasil rekaman video langsung ditempel tanda air TimeMark dengan label Kode Video otomatis dan tersimpan di Galeri.',
-      ),
-      _ChangelogItem(
-        title: 'Roda Zoom Melengkung Adaptif & Mulus',
-        description: 'Tahan tombol zoom untuk memunculkan roda zoom yang menyesuaikan lensa masing-masing HP, dioptimalkan agar tetap lancar di berbagai perangkat.',
-      ),
-      _ChangelogItem(
-        title: 'Foto Lokal (Preview Foto & Video Instan)',
-        description: 'Lihat hasil jepretan foto dan putar rekaman video terbaru langsung dari layar kamera tanpa harus pindah ke aplikasi galeri.',
-      ),
-      _ChangelogItem(
-        title: 'Dark Mode Penuh, Simpan Cepat & Shortcut Volume Bawah',
-        description: 'Foto Mark kini mendukung mode gelap, simpan foto JPEG HD jauh lebih cepat, kode verifikasi aktif otomatis, dan tombol Volume Bawah bisa dipakai untuk jepret/rekam.',
-      ),
-      _ChangelogItem(
-        title: 'Upgrade Editor Grid: Tap Instan, Garis Bantu & Zoom Bebas',
-        description: 'Pemilihan foto 0ms tanpa delay, garis bantu sejajar (Sisi & Tengah) yang bisa dimati-nyalakan, serta pinch-zoom foto yang leluasa hingga ke luar kotak sel.',
-      ),
-      _ChangelogItem(
-        title: 'Sistem Auto-Update In-App (Gaya OBS Studio)',
-        description: 'Otomatis mendeteksi pembaruan saat aplikasi dibuka lengkap dengan rincian fitur baru, pilihan Update Sekarang (unduh & pasang langsung) atau Nanti Saja.',
-      ),
-      _ChangelogItem(
-        title: 'Pentil Tarik Ukuran Teks (Resize Handle)',
-        description: 'Tarik pentil biru di sudut kotak teks, cubit 2 jari, atau gunakan slider di tab Ketik untuk memperbesar & memperkecil tulisan dengan mudah.',
-      ),
-      _ChangelogItem(
-        title: '100% Anti Gagal Muat Foto (Auto-Fallback)',
-        description: 'Setiap foto galeri/kamera otomatis di-cache lokal. Dilengkapi multi-stage fallback (cacheWidth -> original file -> memory stream) sehingga foto tidak pernah gagal tampil.',
-      ),
-      _ChangelogItem(
-        title: 'Tombol Ganti Foto Langsung di Sel',
-        description: 'Jika ada foto yang ingin diganti atau error, tersedia tombol pintas Ganti Foto langsung di sel terkait.',
-      ),
-      _ChangelogItem(
-        title: 'Fix Bug Kolase Blank / Foto Hilang',
-        description: 'Optimasi memori rendering & sinkronisasi layout partisi sehingga foto selalu tampil utuh untuk berapa pun jumlah foto (1 s.d. 50 foto).',
-      ),
-      _ChangelogItem(
-        title: 'Performa Ringan & Bebas Out-of-Memory',
-        description: 'Manajemen memori cerdas mengurangi beban RAM hingga 90% saat memuat foto kamera resolusi tinggi.',
-      ),
-      _ChangelogItem(
-        title: 'Loading Foto Instan',
-        description: 'Buka hingga 50 foto dari Galeri HP langsung tampil tanpa lag atau freeze.',
-      ),
-      _ChangelogItem(
-        title: 'Katalog Grid Komplit (1-50 Foto)',
-        description: 'Pilihan layout simetris rapi: 3x3 (9 foto), 4x3 & 3x4 (12 foto), 5x3 (15 foto), 4x4, 5x4, dll.',
-      ),
-      _ChangelogItem(
-        title: 'Peringatan Batas 50 Foto',
-        description: 'Notifikasi & pop-up otomatis jika foto melebihi kapasitas maksimal 50 foto.',
-      ),
-      _ChangelogItem(
-        title: 'Simpan Galeri Ultra HD (2K)',
-        description: 'Bebas bug foto hilang/blank putih. Hasil ekspor tajam dan tidak burik di WhatsApp.',
-      ),
-      _ChangelogItem(
-        title: 'Auto-Lock Saat Edit Foto',
-        description: 'Foto lain otomatis terkunci saat Anda sedang zoom atau menggeser 1 foto tertentu.',
-      ),
-      _ChangelogItem(
-        title: '10 Pilihan Font Tipografi',
-        description: 'Ganti gaya font teks secara real-time (Tegas, Tulisan Tangan, Mesin Tik, dll).',
-      ),
-      _ChangelogItem(
-        title: 'Logo Monogram GT & Splash Screen',
-        description: 'Tampilan pembuka elegan dengan signature "Made by ZenLloyd".',
-      ),
-    ];
 
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
@@ -207,7 +269,7 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
                           ),
                         ),
                         Text(
-                          'Pembaruan Versi 1.2.0',
+                          'Versi ${_latestRelease.version} · ${_latestRelease.date}',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -228,54 +290,135 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
               const SizedBox(height: 12),
               const Divider(height: 1),
 
-              // Daftar Pembaruan (Scrollable)
+              // Daftar Pembaruan Versi Terbaru + Riwayat Versi Sebelumnya
               Flexible(
-                child: ListView.separated(
-                  shrinkWrap: true,
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.symmetric(vertical: 12),
-                  itemCount: items.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 12),
-                  itemBuilder: (context, index) {
-                    final item = items[index];
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          margin: const EdgeInsets.only(top: 7),
-                          width: 6.5,
-                          height: 6.5,
-                          decoration: BoxDecoration(
-                            color: scheme.primary,
-                            shape: BoxShape.circle,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (int i = 0; i < _latestRelease.items.length; i++) ...[
+                        _buildBulletItem(scheme, _latestRelease.items[i]),
+                        if (i < _latestRelease.items.length - 1)
+                          const SizedBox(height: 12),
+                      ],
+
+                      const SizedBox(height: 16),
+
+                      // Tombol Toggle Riwayat Versi Sebelumnya
+                      InkWell(
+                        onTap: () {
+                          _pauseAutoClose();
+                          setState(() => _showHistory = !_showHistory);
+                        },
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHighest
+                                .withValues(alpha: 0.5),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
                             children: [
-                              Text(
-                                item.title,
-                                style: const TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w800,
+                              Icon(
+                                Icons.history_toggle_off_rounded,
+                                size: 17,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Riwayat Versi Sebelumnya (${_historyReleases.length})',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.onSurface,
+                                  ),
                                 ),
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                item.description,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: scheme.onSurfaceVariant,
-                                  height: 1.35,
-                                ),
+                              Icon(
+                                _showHistory
+                                    ? Icons.keyboard_arrow_up_rounded
+                                    : Icons.keyboard_arrow_down_rounded,
+                                size: 20,
+                                color: scheme.onSurfaceVariant,
                               ),
                             ],
                           ),
                         ),
+                      ),
+
+                      if (_showHistory) ...[
+                        const SizedBox(height: 12),
+                        for (final rel in _historyReleases) ...[
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHighest
+                                  .withValues(alpha: 0.28),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: scheme.outlineVariant
+                                    .withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: scheme.primary
+                                            .withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        'v${rel.version}',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                          color: scheme.primary,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      rel.date,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                for (int j = 0; j < rel.items.length; j++) ...[
+                                  _buildBulletItem(
+                                    scheme,
+                                    rel.items[j],
+                                    muted: true,
+                                  ),
+                                  if (j < rel.items.length - 1)
+                                    const SizedBox(height: 8),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
                       ],
-                    );
-                  },
+                    ],
+                  ),
                 ),
               ),
 
@@ -343,14 +486,16 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
                   FilledButton(
                     onPressed: _dismissDialog,
                     style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 10),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
                     ),
                     child: Text(
-                      'Tutup (${_remainingSeconds}s)',
-                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                      _timerPaused ? 'Tutup' : 'Tutup (${_remainingSeconds}s)',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w700, fontSize: 13),
                     ),
                   ),
                 ],
@@ -361,6 +506,18 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
       ),
     );
   }
+}
+
+class _ChangelogRelease {
+  final String version;
+  final String date;
+  final List<_ChangelogItem> items;
+
+  const _ChangelogRelease({
+    required this.version,
+    required this.date,
+    required this.items,
+  });
 }
 
 class _ChangelogItem {
