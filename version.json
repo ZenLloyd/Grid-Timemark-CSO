@@ -1,7 +1,7 @@
 {
   "version": "1.2.1",
   "buildNumber": 12,
-  "apkUrl": "https://raw.githubusercontent.com/ZenLloyd/Grid-Timemark-CSO/main/Grid_TimeMark_alpha.apk",
+  "apkUrl": "https://github.com/ZenLloyd/Grid-Timemark-CSO/releases/download/latest/Grid_TimeMark_alpha.apk",
   "releaseDate": "2026-12-12",
   "forceUpdate": false,
   "changelog": [
