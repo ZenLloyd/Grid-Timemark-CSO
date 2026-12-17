@@ -25,28 +25,49 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
   bool _showHistory = false;
 
   static const _ChangelogRelease _latestRelease = _ChangelogRelease(
-    version: '1.2.1',
-    date: '12 Des 2026',
+    version: '1.2.2',
+    date: '17 Des 2026',
     items: [
       _ChangelogItem(
-        title: 'Jepret Foto Mark Instan (Tanpa Delay)',
+        title: 'Pengatur Kecerahan & Tap-to-Focus Kamera',
         description:
-            'Jepretan kamera kini instan tanpa jeda (zero-lag) dengan simpan ke galeri di latar belakang, tanpa membekukan kamera.',
+            'Ketuk layar viewfinder untuk mengunci fokus, lalu geser naik/turun 1 jari untuk mengatur kecerahan (EV) secara mulus seperti kamera bawaan.',
       ),
       _ChangelogItem(
-        title: 'Fix Auto-Update Muter Terus',
+        title: 'Fix Sudut Pandang Kamera 1x (Sensor Penuh 4:3)',
         description:
-            'Unduhan pembaruan langsung lewat CDN cepat dengan timeout anti-macet, verifikasi keutuhan file, dan tombol cadangan lewat Browser.',
+            'Mode Foto kini memakai sensor penuh 4:3 tanpa crop 16:9, sehingga lebar 1x sama dengan kamera bawaan HP dan tetap instan tanpa delay.',
       ),
       _ChangelogItem(
-        title: 'Riwayat Pembaruan per Versi',
+        title: 'Auto-Update Lebih Stabil (CDN Asia & Auto-Resume)',
         description:
-            'Tampilan "Apa yang Baru?" kini ringkas hanya menampilkan versi terbaru, lengkap dengan menu Riwayat Versi Sebelumnya.',
+            'Unduhan pembaruan otomatis melanjutkan dari byte terakhir jika sinyal terputus, didukung server Azure CDN Asia Tenggara.',
       ),
     ],
   );
 
   static const List<_ChangelogRelease> _historyReleases = [
+    _ChangelogRelease(
+      version: '1.2.1',
+      date: '12 Des 2026',
+      items: [
+        _ChangelogItem(
+          title: 'Jepret Foto Mark Instan (Tanpa Delay)',
+          description:
+              'Jepretan kamera kini instan tanpa jeda (zero-lag) dengan simpan ke galeri di latar belakang, tanpa membekukan kamera.',
+        ),
+        _ChangelogItem(
+          title: 'Fix Auto-Update Muter Terus',
+          description:
+              'Unduhan pembaruan langsung lewat CDN cepat dengan timeout anti-macet, verifikasi keutuhan file, dan tombol cadangan lewat Browser.',
+        ),
+        _ChangelogItem(
+          title: 'Riwayat Pembaruan per Versi',
+          description:
+              'Tampilan "Apa yang Baru?" kini ringkas hanya menampilkan versi terbaru, lengkap dengan menu Riwayat Versi Sebelumnya.',
+        ),
+      ],
+    ),
     _ChangelogRelease(
       version: '1.2.0',
       date: '11 Des 2026',

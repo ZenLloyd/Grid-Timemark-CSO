@@ -1,21 +1,21 @@
 {
-  "version": "1.2.1",
-  "buildNumber": 12,
+  "version": "1.2.2",
+  "buildNumber": 13,
   "apkUrl": "https://github.com/ZenLloyd/Grid-Timemark-CSO/releases/download/latest/Grid_TimeMark_alpha.apk",
-  "releaseDate": "2026-12-12",
+  "releaseDate": "2026-12-17",
   "forceUpdate": false,
   "changelog": [
     {
-      "title": "Jepret Foto Mark Instan (Tanpa Delay)",
-      "description": "Jepretan kamera kini instan tanpa jeda (zero-lag) dengan simpan ke galeri di latar belakang, tanpa membekukan kamera."
+      "title": "Pengatur Kecerahan & Tap-to-Focus Kamera",
+      "description": "Ketuk layar viewfinder untuk mengunci fokus, lalu geser naik/turun 1 jari untuk mengatur kecerahan (EV) secara mulus seperti kamera bawaan."
     },
     {
-      "title": "Fix Auto-Update Muter Terus",
-      "description": "Unduhan pembaruan langsung lewat CDN cepat dengan timeout anti-macet, verifikasi keutuhan file, dan tombol cadangan lewat Browser."
+      "title": "Fix Sudut Pandang Kamera 1x (Sensor Penuh 4:3)",
+      "description": "Mode Foto kini memakai sensor penuh 4:3 tanpa crop 16:9, sehingga lebar 1x sama dengan kamera bawaan HP dan tetap instan tanpa delay."
     },
     {
-      "title": "Riwayat Pembaruan per Versi",
-      "description": "Tampilan \"Apa yang Baru?\" kini ringkas hanya menampilkan versi terbaru, lengkap dengan menu Riwayat Versi Sebelumnya."
+      "title": "Auto-Update Lebih Stabil (CDN Asia & Auto-Resume)",
+      "description": "Unduhan pembaruan otomatis melanjutkan dari byte terakhir jika sinyal terputus, didukung server Azure CDN Asia Tenggara."
     }
   ]
 }

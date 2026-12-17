@@ -229,6 +229,27 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   DateTime? _lastViewfinderTapTime;
   bool _showShutterFlash = false;
   bool _hideUiForInstantCapture = false;
+
+  // Tap-to-focus + Pengatur Kecerahan (Exposure Compensation / EV) gaya kamera bawaan
+  double _minExposureOffset = -2.0;
+  double _maxExposureOffset = 2.0;
+  double _exposureStepSize = 0.1;
+  double _currentExposureOffset = 0.0;
+  double _currentExposureNorm = 0.5; // 0.0 = gelap, 0.5 = netral (0 EV), 1.0 = terang
+  final ValueNotifier<double> _exposureUiNotifier = ValueNotifier<double>(0.5);
+  final ValueNotifier<bool> _isDraggingExposureNotifier =
+      ValueNotifier<bool>(false);
+  DateTime? _lastExposureDispatchTime;
+  Timer? _exposureThrottleTimer;
+  double? _pendingHardwareExposure;
+  Offset? _focusPointLocal;
+  int _focusTapSeq = 0;
+  bool _showFocusExposureOverlay = false;
+  bool _isDraggingExposure = false;
+  double _dragStartNorm = 0.5;
+  double _dragStartY = 0.0;
+  Timer? _focusOverlayHideTimer;
+
   bool _isRecordingVideo = false;
   int _recordingSeconds = 0;
   Timer? _recordingTimer;
@@ -487,8 +508,12 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
     _zoomWheelAutoHideTimer?.cancel();
+    _focusOverlayHideTimer?.cancel();
+    _exposureThrottleTimer?.cancel();
     _recordingTimer?.cancel();
     _zoomNotifier.dispose();
+    _exposureUiNotifier.dispose();
+    _isDraggingExposureNotifier.dispose();
     _cameraController?.dispose();
     super.dispose();
   }
@@ -543,15 +568,17 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     final description = globalCameras[cameraIndex % globalCameras.length];
     final wantAudio = _bottomMode == TimemarkBottomMode.video;
 
-    // Gunakan Full HD (veryHigh) sebagai preset utama agar jepretan 3-5x lebih
-    // cepat tanpa memicu mode 50MP/64MP multi-frame HDR yang bikin delay di HP Android,
-    // namun hasil tetap sangat tajam HD+ (1080p-2K).
+    // Mode Video memakai 1080p (veryHigh 16:9) agar stabil & hemat ukuran,
+    // sedangkan Mode Foto memakai ResolutionPreset.max (sensor penuh 4:3 asli)
+    // agar bidang pandang 1x lebar & sama persis dengan kamera bawaan HP
+    // (tanpa crop 16:9), namun tetap 0-delay karena jepret foto memakai PixelCopy.
     const presetsToTry = [
       ResolutionPreset.veryHigh,
       ResolutionPreset.high,
       ResolutionPreset.medium,
     ];
     const photoPresetsToTry = [
+      ResolutionPreset.max,
       ResolutionPreset.veryHigh,
       ResolutionPreset.high,
       ResolutionPreset.medium,
@@ -611,6 +638,30 @@ class _CameraStampScreenState extends State<CameraStampScreen>
       await controller.setZoomLevel(initialZoom);
       _currentZoom = _isUsingSecondaryUltrawideLens ? 0.6 : initialZoom;
       _zoomNotifier.value = _currentZoom;
+
+      // Baca rentang exposure (kecerahan EV) asli dari sensor kamera HP
+      try {
+        final minEv = await controller.getMinExposureOffset();
+        final maxEv = await controller.getMaxExposureOffset();
+        final stepEv = await controller.getExposureOffsetStepSize();
+        // Batasi rentang efektif maksimal [-3.0, +3.0] EV agar kurva kecerahan halus & presisi
+        _minExposureOffset = minEv.clamp(-3.0, 0.0);
+        _maxExposureOffset = (maxEv > minEv ? maxEv : 2.0).clamp(0.0, 3.0);
+        _exposureStepSize = stepEv > 0 ? stepEv : 0.1;
+        _currentExposureOffset =
+            0.0.clamp(_minExposureOffset, _maxExposureOffset);
+        _currentExposureNorm = 0.5;
+        _exposureUiNotifier.value = 0.5;
+        await controller.setExposureMode(ExposureMode.auto);
+        await controller.setExposureOffset(_currentExposureOffset);
+      } catch (_) {
+        _minExposureOffset = -2.0;
+        _maxExposureOffset = 2.0;
+        _exposureStepSize = 0.1;
+        _currentExposureOffset = 0.0;
+        _currentExposureNorm = 0.5;
+        _exposureUiNotifier.value = 0.5;
+      }
 
       if (mounted) setState(() {});
     } catch (e) {
@@ -755,9 +806,116 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     }
   }
 
+  void _scheduleFocusOverlayHide() {
+    _focusOverlayHideTimer?.cancel();
+    _focusOverlayHideTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && !_isDraggingExposure) {
+        setState(() {
+          _showFocusExposureOverlay = false;
+        });
+      }
+    });
+  }
+
+  void _setCameraExposureNormalized(double norm) {
+    final clampedNorm = norm.clamp(0.0, 1.0);
+    _currentExposureNorm = clampedNorm;
+    // Update posisi visual matahari secara kontinu 1:1 (120fps tanpa patah-patah)
+    _exposureUiNotifier.value = clampedNorm;
+
+    // Petakan 0.0..0.5 -> [minEV..0] dan 0.5..1.0 -> [0..maxEV]
+    final rawEv = clampedNorm >= 0.5
+        ? ((clampedNorm - 0.5) * 2.0) * _maxExposureOffset
+        : ((0.5 - clampedNorm) * 2.0) * _minExposureOffset;
+    final snapped = _exposureStepSize > 0
+        ? (rawEv / _exposureStepSize).round() * _exposureStepSize
+        : rawEv;
+    final finalEv = snapped.clamp(_minExposureOffset, _maxExposureOffset);
+    if ((finalEv - _currentExposureOffset).abs() < 0.005) return;
+
+    _currentExposureOffset = finalEv;
+
+    final controller = _cameraController;
+    if (controller != null && controller.value.isInitialized) {
+      _dispatchHardwareExposure(finalEv);
+    }
+  }
+
+  /// Kirim perubahan exposure (EV) non-blocking setiap ~32ms (30fps) tanpa
+  /// menunggu callback AE 150ms dari permintaan sebelumnya agar transisi terang/gelap
+  /// pada sensor Camera2 berjalan mulus di setiap frame kamera.
+  void _dispatchHardwareExposure(double targetEv, {bool immediate = false}) {
+    final controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized) return;
+
+    final now = DateTime.now();
+    final elapsedMs = _lastExposureDispatchTime == null
+        ? 999
+        : now.difference(_lastExposureDispatchTime!).inMilliseconds;
+
+    if (immediate || elapsedMs >= 32) {
+      _exposureThrottleTimer?.cancel();
+      _pendingHardwareExposure = null;
+      _lastExposureDispatchTime = now;
+      controller.setExposureOffset(targetEv).catchError((_) => targetEv);
+    } else {
+      _pendingHardwareExposure = targetEv;
+      if (_exposureThrottleTimer == null || !_exposureThrottleTimer!.isActive) {
+        _exposureThrottleTimer =
+            Timer(Duration(milliseconds: 32 - elapsedMs), () {
+          final next = _pendingHardwareExposure;
+          if (next != null && mounted) {
+            _dispatchHardwareExposure(next, immediate: true);
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _handleViewfinderTapFocus(TapUpDetails details) async {
+    final controller = _cameraController;
+    final localPos = details.localPosition;
+
+    setState(() {
+      _focusPointLocal = localPos;
+      _focusTapSeq++;
+      _showFocusExposureOverlay = true;
+      _isDraggingExposure = false;
+    });
+    _isDraggingExposureNotifier.value = false;
+    _scheduleFocusOverlayHide();
+
+    if (controller == null || !controller.value.isInitialized) return;
+
+    // Hitung koordinat normalisasi [0..1] tepat di dalam area preview kamera
+    final boundaryBox =
+        _stampBoundaryKey.currentContext?.findRenderObject() as RenderBox?;
+    if (boundaryBox != null &&
+        boundaryBox.hasSize &&
+        boundaryBox.size.width > 0 &&
+        boundaryBox.size.height > 0) {
+      final inPreview = boundaryBox.globalToLocal(details.globalPosition);
+      final nx = (inPreview.dx / boundaryBox.size.width).clamp(0.0, 1.0);
+      final ny = (inPreview.dy / boundaryBox.size.height).clamp(0.0, 1.0);
+      final norm = Offset(nx, ny);
+      try {
+        await controller.setFocusPoint(norm);
+      } catch (_) {}
+      try {
+        await controller.setExposurePoint(norm);
+      } catch (_) {}
+    }
+
+    // Reset exposure ke 0 EV (auto-expose pada titik fokus baru, sama seperti kamera bawaan)
+    _setCameraExposureNormalized(0.5);
+  }
+
   Future<void> _switchCamera() async {
     if (globalCameras.length < 2) return;
     _isUsingSecondaryUltrawideLens = false;
+    _focusOverlayHideTimer?.cancel();
+    _showFocusExposureOverlay = false;
+    _isDraggingExposure = false;
     // Beralih antara kamera Belakang Utama dan kamera Depan (via tombol atas atau Double-Tap layar)
     final currentDir =
         globalCameras[_selectedCameraIndex % globalCameras.length].lensDirection;
@@ -1649,61 +1807,111 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   // VIEWFINDER UTAMA + FLOATING EDIT CEPAT / ALAMAT + RODA ZOOM + OVERLAY WATERMARK
   // ===========================================================================
   Widget _buildViewfinderStack() {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        if (_showZoomWheel) {
-          _closeZoomWheel();
-          return;
-        }
-        // Double-tap layar viewfinder (tanpa delay arena gesture) untuk balik kamera
-        final now = DateTime.now();
-        if (_lastViewfinderTapTime != null &&
-            now.difference(_lastViewfinderTapTime!).inMilliseconds < 300) {
-          _lastViewfinderTapTime = null;
-          if (!_isRecordingVideo) _switchCamera();
-        } else {
-          _lastViewfinderTapTime = now;
-        }
-      },
-      onScaleStart: (_) {
-        _baseScaleZoom = _currentZoom;
-      },
-      onScaleUpdate: (details) {
-        if ((details.scale - 1.0).abs() > 0.02) {
-          final nextZ = (_baseScaleZoom * details.scale)
-              .clamp(_effectiveMinZoom, _maxAvailableZoom);
-          _setCameraZoom(nextZ, keepWheelOpen: _showZoomWheel);
-        }
-      },
-      child: Container(
-        color: Colors.black,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // Area yang di-capture ke Galeri (Foto + Watermark, mengikuti rasio pilihan)
-            Center(
-              child: _activeAspectOption.ratio != null
-                  ? AspectRatio(
-                      aspectRatio: _activeAspectOption.ratio!,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          _buildCaptureBoundaryContent(),
-                          if (_showGrid3x3 && !_hideUiForInstantCapture)
-                            _buildGrid3x3Lines(),
-                        ],
-                      ),
-                    )
-                  : Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        _buildCaptureBoundaryContent(),
-                        if (_showGrid3x3 && !_hideUiForInstantCapture)
-                          _buildGrid3x3Lines(),
-                      ],
-                    ),
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (details) {
+            if (_showZoomWheel) {
+              _closeZoomWheel();
+              return;
+            }
+            // Double-tap layar viewfinder (tanpa delay arena gesture) untuk balik kamera
+            final now = DateTime.now();
+            if (_lastViewfinderTapTime != null &&
+                now.difference(_lastViewfinderTapTime!).inMilliseconds < 280) {
+              _lastViewfinderTapTime = null;
+              _focusOverlayHideTimer?.cancel();
+              if (_showFocusExposureOverlay) {
+                setState(() => _showFocusExposureOverlay = false);
+              }
+              if (!_isRecordingVideo) _switchCamera();
+            } else {
+              _lastViewfinderTapTime = now;
+              _handleViewfinderTapFocus(details);
+            }
+          },
+          onScaleStart: (details) {
+            _baseScaleZoom = _currentZoom;
+            if (details.pointerCount == 1 &&
+                _showFocusExposureOverlay &&
+                !_showZoomWheel) {
+              _isDraggingExposure = true;
+              _isDraggingExposureNotifier.value = true;
+              _dragStartNorm = _currentExposureNorm;
+              _dragStartY = details.focalPoint.dy;
+              _focusOverlayHideTimer?.cancel();
+            } else {
+              _isDraggingExposure = false;
+              _isDraggingExposureNotifier.value = false;
+            }
+          },
+          onScaleUpdate: (details) {
+            if (details.pointerCount >= 2) {
+              if (_isDraggingExposure) {
+                _isDraggingExposure = false;
+                _isDraggingExposureNotifier.value = false;
+                _scheduleFocusOverlayHide();
+              }
+              if ((details.scale - 1.0).abs() > 0.02) {
+                final nextZ = (_baseScaleZoom * details.scale)
+                    .clamp(_effectiveMinZoom, _maxAvailableZoom);
+                _setCameraZoom(nextZ, keepWheelOpen: _showZoomWheel);
+              }
+            } else if (_isDraggingExposure && _showFocusExposureOverlay) {
+              final dy = _dragStartY - details.focalPoint.dy;
+              // 280px geser penuh (halus & presisi seperti kamera bawaan Xiaomi/iPhone)
+              final nextNorm = _dragStartNorm + (dy / 280.0);
+              _setCameraExposureNormalized(nextNorm);
+            }
+          },
+          onScaleEnd: (_) {
+            if (_isDraggingExposure) {
+              _isDraggingExposure = false;
+              _isDraggingExposureNotifier.value = false;
+              _dispatchHardwareExposure(_currentExposureOffset, immediate: true);
+              _scheduleFocusOverlayHide();
+            }
+          },
+          child: Container(
+            color: Colors.black,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Area yang di-capture ke Galeri (Foto + Watermark, mengikuti rasio pilihan)
+                Center(
+                  child: _activeAspectOption.ratio != null
+                      ? AspectRatio(
+                          aspectRatio: _activeAspectOption.ratio!,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              _buildCaptureBoundaryContent(),
+                              if (_showGrid3x3 && !_hideUiForInstantCapture)
+                                _buildGrid3x3Lines(),
+                            ],
+                          ),
+                        )
+                      : Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            _buildCaptureBoundaryContent(),
+                            if (_showGrid3x3 && !_hideUiForInstantCapture)
+                              _buildGrid3x3Lines(),
+                          ],
+                        ),
+                ),
+
+                // Kotak Fokus Kuning + Pengatur Kecerahan Matahari (Exposure EV)
+                if (_focusPointLocal != null &&
+                    !_hideUiForInstantCapture &&
+                    !_showZoomWheel)
+                  AnimatedOpacity(
+                    opacity: _showFocusExposureOverlay ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOut,
+                    child: _buildFocusExposureOverlay(constraints),
+                  ),
 
             // Indikator REC saat merekam video
             if (_isRecordingVideo)
@@ -1820,8 +2028,125 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                   ),
                 ),
               ),
-          ],
-        ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildFocusExposureOverlay(BoxConstraints constraints) {
+    final raw = _focusPointLocal!;
+    const double boxSize = 70.0;
+    const double trackHeight = 136.0;
+    const double sunSize = 24.0;
+    const double gap = 14.0;
+    const Color accentGold = Color(0xFFFACC15);
+
+    final double cx =
+        raw.dx.clamp(boxSize / 2 + 8, constraints.maxWidth - boxSize / 2 - 8);
+    final double cy = raw.dy
+        .clamp(trackHeight / 2 + 12, constraints.maxHeight - trackHeight / 2 - 12);
+
+    // Letakkan slider matahari di kanan kotak fokus; jika terlalu dekat tepi kanan, pindah ke kiri
+    final bool placeSliderRight =
+        cx + boxSize / 2 + gap + 28 < constraints.maxWidth;
+    final double sliderCenterX = placeSliderRight
+        ? cx + boxSize / 2 + gap + 12
+        : cx - boxSize / 2 - gap - 12;
+
+    return IgnorePointer(
+      child: Stack(
+        children: [
+          // Kotak fokus 4 sudut kuning dengan animasi mengecil halus saat diketuk
+          Positioned(
+            left: cx - boxSize / 2,
+            top: cy - boxSize / 2,
+            width: boxSize,
+            height: boxSize,
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey('focus_box_$_focusTapSeq'),
+              tween: Tween<double>(begin: 1.28, end: 1.0),
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              builder: (_, scale, child) =>
+                  Transform.scale(scale: scale, child: child),
+              child: const CustomPaint(
+                painter: _FocusBracketPainter(color: accentGold),
+              ),
+            ),
+          ),
+          // Slider kecerahan vertikal + ikon matahari 120fps (kontinu 1:1 mengikuti jari)
+          Positioned(
+            left: sliderCenterX - 18,
+            top: cy - trackHeight / 2,
+            width: 36,
+            height: trackHeight,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _isDraggingExposureNotifier,
+              builder: (_, dragging, __) {
+                return ValueListenableBuilder<double>(
+                  valueListenable: _exposureUiNotifier,
+                  builder: (_, normalized, __) {
+                    const usable = trackHeight - sunSize;
+                    final sunTop = (1.0 - normalized) * usable;
+                    final showLine = dragging || (normalized - 0.5).abs() >= 0.015;
+
+                    return Stack(
+                      alignment: Alignment.topCenter,
+                      children: [
+                        if (showLine) ...[
+                          if (sunTop > 4)
+                            Positioned(
+                              top: 0,
+                              child: Container(
+                                width: 1.4,
+                                height: (sunTop - 4).clamp(0.0, trackHeight),
+                                color: accentGold.withValues(alpha: 0.85),
+                              ),
+                            ),
+                          if (sunTop + sunSize + 4 < trackHeight)
+                            Positioned(
+                              top: sunTop + sunSize + 4,
+                              bottom: 0,
+                              child: Container(
+                                width: 1.4,
+                                color: accentGold.withValues(alpha: 0.85),
+                              ),
+                            ),
+                        ],
+                        Positioned(
+                          top: sunTop,
+                          child: Transform.rotate(
+                            angle: (normalized - 0.5) * math.pi * 1.6,
+                            child: Container(
+                              width: sunSize,
+                              height: sunSize,
+                              alignment: Alignment.center,
+                              child: const Icon(
+                                Icons.wb_sunny_rounded,
+                                size: 20,
+                                color: accentGold,
+                                shadows: [
+                                  Shadow(
+                                    color: Colors.black87,
+                                    blurRadius: 4,
+                                    offset: Offset(0, 1),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -4118,4 +4443,62 @@ class _CameraStampScreenState extends State<CameraStampScreen>
       },
     );
   }
+}
+
+class _FocusBracketPainter extends CustomPainter {
+  final Color color;
+  const _FocusBracketPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final shadowPaint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.45)
+      ..strokeWidth = 3.0
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.square;
+
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.6
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.square;
+
+    const double len = 14.0;
+    final w = size.width;
+    final h = size.height;
+
+    final path = ui.Path()
+      // Kiri atas
+      ..moveTo(0, len)
+      ..lineTo(0, 0)
+      ..lineTo(len, 0)
+      // Kanan atas
+      ..moveTo(w - len, 0)
+      ..lineTo(w, 0)
+      ..lineTo(w, len)
+      // Kanan bawah
+      ..moveTo(w, h - len)
+      ..lineTo(w, h)
+      ..lineTo(w - len, h)
+      // Kiri bawah
+      ..moveTo(len, h)
+      ..lineTo(0, h)
+      ..lineTo(0, h - len)
+      // Tanda tick tengah 4 sisi halus
+      ..moveTo(w / 2, 0)
+      ..lineTo(w / 2, 4)
+      ..moveTo(w / 2, h)
+      ..lineTo(w / 2, h - 4)
+      ..moveTo(0, h / 2)
+      ..lineTo(4, h / 2)
+      ..moveTo(w, h / 2)
+      ..lineTo(w - 4, h / 2);
+
+    canvas.drawPath(path, shadowPaint);
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _FocusBracketPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
