@@ -15,8 +15,9 @@
     <!-- Izin Internet (Dibutuhkan untuk Reverse Geocoding & In-App Auto Update) -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Izin Pasang Pembaruan APK In-App (OTA Auto-Update) -->
+    <!-- Izin Pasang Pembaruan APK In-App (OTA Auto-Update) & Notifikasi Unduhan -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Izin Baca & Simpan Foto/Video ke Galeri (Android 10 - Android 14+) -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />

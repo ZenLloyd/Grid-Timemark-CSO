@@ -112,34 +112,47 @@ class AppUpdateService {
   static const MethodChannel _channel =
       MethodChannel('id.tim.grid_and_timemark/updater');
 
-  /// Memeriksa version.json terbaru dari GitHub repository.
+  /// Memeriksa version.json terbaru dari GitHub repository (dengan 1x retry
+  /// otomatis agar tetap terdeteksi saat jaringan seluler baru aktif).
   static Future<AppUpdateInfo?> checkForUpdate({
-    Duration timeout = const Duration(seconds: 8),
+    Duration timeout = const Duration(seconds: 12),
+    int maxAttempts = 2,
   }) async {
-    final client = HttpClient()..connectionTimeout = timeout;
-    try {
-      final uri = Uri.parse(
-        '$kVersionJsonUrl?t=${DateTime.now().millisecondsSinceEpoch}',
-      );
-      final request = await client.getUrl(uri).timeout(timeout);
-      request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache, no-store');
-      request.headers.set(HttpHeaders.pragmaHeader, 'no-cache');
-      final response = await request.close().timeout(timeout);
-      if (response.statusCode != 200) {
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+      final client = HttpClient()..connectionTimeout = timeout;
+      try {
+        final uri = Uri.parse(
+          '$kVersionJsonUrl?t=${DateTime.now().millisecondsSinceEpoch}',
+        );
+        final request = await client.getUrl(uri).timeout(timeout);
+        request.headers
+            .set(HttpHeaders.cacheControlHeader, 'no-cache, no-store');
+        request.headers.set(HttpHeaders.pragmaHeader, 'no-cache');
+        final response = await request.close().timeout(timeout);
+        if (response.statusCode != 200) {
+          if (attempt < maxAttempts) {
+            await Future.delayed(const Duration(milliseconds: 1200));
+            continue;
+          }
+          return null;
+        }
+        final body =
+            await response.transform(utf8.decoder).join().timeout(timeout);
+        final decoded = jsonDecode(body);
+        if (decoded is Map<String, dynamic>) {
+          return AppUpdateInfo.fromJson(decoded);
+        }
         return null;
+      } catch (e) {
+        debugPrint('Gagal memeriksa update (attempt $attempt): $e');
+        if (attempt < maxAttempts) {
+          await Future.delayed(const Duration(milliseconds: 1200));
+        }
+      } finally {
+        client.close();
       }
-      final body = await response.transform(utf8.decoder).join().timeout(timeout);
-      final decoded = jsonDecode(body);
-      if (decoded is Map<String, dynamic>) {
-        return AppUpdateInfo.fromJson(decoded);
-      }
-      return null;
-    } catch (e) {
-      debugPrint('Gagal memeriksa update: $e');
-      return null;
-    } finally {
-      client.close();
     }
+    return null;
   }
 
   /// Mengonversi URL `github.com/{owner}/{repo}/raw/{branch}/{path}` menjadi URL
@@ -343,6 +356,46 @@ class AppUpdateService {
   static Future<void> openInBrowser(String url) async {
     final directUrl = _normalizeDirectApkUrl(url);
     await _channel.invokeMethod('openUrl', {'url': directUrl});
+  }
+
+  /// Memulai unduhan APK di latar belakang via Android DownloadManager
+  /// (muncul di bar notifikasi slide ke bawah & otomatis buka installer saat selesai).
+  static Future<Map<String, dynamic>?> startBackgroundDownload({
+    required String url,
+    required String version,
+  }) async {
+    if (!Platform.isAndroid) return null;
+    final directUrl = _normalizeDirectApkUrl(url);
+    final res = await _channel.invokeMapMethod<String, dynamic>(
+      'startBackgroundDownload',
+      {
+        'url': directUrl,
+        'title': 'Grid & TimeMark v$version',
+        'description': 'Mengunduh pembaruan aplikasi...',
+        'fileName': 'Grid_TimeMark_v$version.apk',
+      },
+    );
+    return res;
+  }
+
+  /// Membaca status & progress unduhan latar belakang Android DownloadManager.
+  static Future<Map<String, dynamic>?> getBackgroundDownloadProgress(
+    int downloadId,
+  ) async {
+    if (!Platform.isAndroid) return null;
+    return _channel.invokeMapMethod<String, dynamic>(
+      'getDownloadProgress',
+      {'downloadId': downloadId},
+    );
+  }
+
+  /// Membatalkan unduhan latar belakang Android DownloadManager.
+  static Future<void> cancelBackgroundDownload(int downloadId) async {
+    if (!Platform.isAndroid) return;
+    await _channel.invokeMethod(
+      'cancelBackgroundDownload',
+      {'downloadId': downloadId},
+    );
   }
 
   /// Memicu Android Package Installer untuk memasang file APK yang sudah diunduh.

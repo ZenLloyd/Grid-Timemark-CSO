@@ -21,12 +21,18 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _isCheckingUpdate = false;
+  bool _isUpdateDialogOpen = false;
+  AppUpdateInfo? _availableUpdate;
+  int? _dismissedUpdateBuild;
+  bool _showUpdateNotifBubble = false;
+  DateTime? _lastAutoCheckTime;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.autoShowChangelog) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _checkUpdateAndChangelogOnStartup();
@@ -34,24 +40,97 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _checkUpdateAndChangelogOnStartup() async {
-    if (!kIsStoreBuild) {
-      final updateInfo = await AppUpdateService.checkForUpdate();
-      if (!mounted) return;
-      if (updateInfo != null && updateInfo.isUpdateAvailable) {
-        await showDialog(
-          context: context,
-          barrierDismissible: !updateInfo.forceUpdate,
-          builder: (ctx) => UpdateDialog(updateInfo: updateInfo),
-        );
-        return;
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Saat aplikasi dibuka kembali dari background (resume), cek update otomatis
+    // agar HP yang menahan aplikasi tetap hidup di RAM tetap langsung dapat notif.
+    if (state == AppLifecycleState.resumed &&
+        widget.autoShowChangelog &&
+        !kIsStoreBuild) {
+      final now = DateTime.now();
+      final shouldCheck = _lastAutoCheckTime == null ||
+          now.difference(_lastAutoCheckTime!).inMinutes >= 2;
+      if (shouldCheck) {
+        _checkForUpdateSilently(showPopupIfNew: true);
       }
     }
+  }
+
+  Future<void> _showUpdateModal(AppUpdateInfo updateInfo) async {
+    if (_isUpdateDialogOpen || !mounted) return;
+    setState(() {
+      _isUpdateDialogOpen = true;
+      _availableUpdate = updateInfo;
+      _showUpdateNotifBubble = false;
+    });
+
+    await showDialog(
+      context: context,
+      barrierDismissible: !updateInfo.forceUpdate,
+      builder: (ctx) => UpdateDialog(updateInfo: updateInfo),
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _isUpdateDialogOpen = false;
+      // User memilih "Nanti Saja" / menutup popup -> tampilkan notif di tombol Cek Update
+      _dismissedUpdateBuild = updateInfo.latestBuildNumber;
+      _showUpdateNotifBubble = true;
+    });
+  }
+
+  Future<bool> _checkForUpdateSilently({required bool showPopupIfNew}) async {
+    if (kIsStoreBuild) return false;
+    _lastAutoCheckTime = DateTime.now();
+    final updateInfo = await AppUpdateService.checkForUpdate();
+    if (!mounted) return false;
+
+    if (updateInfo != null && updateInfo.isUpdateAvailable) {
+      final alreadyDismissed =
+          _dismissedUpdateBuild == updateInfo.latestBuildNumber;
+      setState(() {
+        _availableUpdate = updateInfo;
+        if (alreadyDismissed) {
+          _showUpdateNotifBubble = true;
+        }
+      });
+
+      if (showPopupIfNew && !alreadyDismissed) {
+        await _showUpdateModal(updateInfo);
+        return true;
+      }
+      return false;
+    }
+
+    if (_availableUpdate != null) {
+      setState(() {
+        _availableUpdate = null;
+        _showUpdateNotifBubble = false;
+      });
+    }
+    return false;
+  }
+
+  Future<void> _checkUpdateAndChangelogOnStartup() async {
+    final showedUpdate = await _checkForUpdateSilently(showPopupIfNew: true);
+    if (showedUpdate || !mounted) return;
     await _checkAndShowChangelog();
   }
 
   Future<void> _manualCheckForUpdate() async {
     if (_isCheckingUpdate) return;
+    // Jika update sudah terdeteksi sebelumnya, langsung buka popup tanpa menunggu lagi
+    if (_availableUpdate != null && _availableUpdate!.isUpdateAvailable) {
+      await _showUpdateModal(_availableUpdate!);
+      return;
+    }
+
     setState(() => _isCheckingUpdate = true);
 
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -77,12 +156,12 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     if (updateInfo.isUpdateAvailable) {
-      showDialog(
-        context: context,
-        barrierDismissible: !updateInfo.forceUpdate,
-        builder: (ctx) => UpdateDialog(updateInfo: updateInfo),
-      );
+      await _showUpdateModal(updateInfo);
     } else {
+      setState(() {
+        _availableUpdate = null;
+        _showUpdateNotifBubble = false;
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -208,8 +287,32 @@ class _HomeScreenState extends State<HomeScreen> {
                   const Spacer(),
                   if (!kIsStoreBuild)
                     IconButton(
-                      icon: const Icon(Icons.system_update_alt_rounded),
-                      tooltip: 'Cek Update Aplikasi',
+                      icon: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          const Icon(Icons.system_update_alt_rounded),
+                          if (_availableUpdate != null)
+                            Positioned(
+                              right: -3,
+                              top: -3,
+                              child: Container(
+                                width: 10,
+                                height: 10,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEF4444),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: scheme.surface,
+                                    width: 1.6,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      tooltip: _availableUpdate != null
+                          ? 'Update v${_availableUpdate!.latestVersion} tersedia'
+                          : 'Cek Update Aplikasi',
                       onPressed:
                           _isCheckingUpdate ? null : _manualCheckForUpdate,
                     ),
@@ -228,6 +331,66 @@ class _HomeScreenState extends State<HomeScreen> {
                   const ThemeToggleButton(),
                 ],
               ),
+
+              // Balon notif kecil di bawah tombol Cek Update jika user pilih "Nanti Saja"
+              if (!kIsStoreBuild &&
+                  _availableUpdate != null &&
+                  _showUpdateNotifBubble)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Material(
+                      color: isDark
+                          ? const Color(0xFF1E293B)
+                          : const Color(0xFF0F172A),
+                      borderRadius: BorderRadius.circular(12),
+                      elevation: 3,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => _showUpdateModal(_availableUpdate!),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 7,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFF14B8A6),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Update v${_availableUpdate!.latestVersion} tersedia',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              GestureDetector(
+                                onTap: () => setState(
+                                    () => _showUpdateNotifBubble = false),
+                                child: const Icon(
+                                  Icons.close_rounded,
+                                  size: 15,
+                                  color: Colors.white70,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
 
               const Spacer(flex: 1),
 

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../services/app_update_service.dart';
@@ -17,6 +20,9 @@ class UpdateDialog extends StatefulWidget {
 class _UpdateDialogState extends State<UpdateDialog> {
   bool _isDownloading = false;
   bool _isCancelled = false;
+  bool _isBackgroundMode = false;
+  int? _bgDownloadId;
+  Timer? _bgPollTimer;
   int _receivedBytes = 0;
   int _totalBytes = -1;
   String? _downloadedFilePath;
@@ -29,15 +35,117 @@ class _UpdateDialogState extends State<UpdateDialog> {
     return '${mb.toStringAsFixed(1)} MB';
   }
 
+  void _minimizeToBackground() {
+    _bgPollTimer?.cancel();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    Navigator.pop(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(
+          'Mengunduh v${widget.updateInfo.latestVersion} di latar belakang. Cek progress di menu notifikasi atas.',
+        ),
+        duration: const Duration(seconds: 3),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   Future<void> _startDownloadAndInstall() async {
     setState(() {
       _isDownloading = true;
       _isCancelled = false;
+      _isBackgroundMode = false;
+      _bgDownloadId = null;
       _receivedBytes = 0;
       _totalBytes = -1;
       _errorMessage = null;
       _statusNote = 'Menghubungkan ke server pembaruan...';
     });
+
+    // Di Android, prioritaskan Android DownloadManager native agar unduhan
+    // langsung muncul di menu notifikasi slide ke bawah dan bisa berjalan di latar belakang!
+    if (Platform.isAndroid) {
+      try {
+        final started = await AppUpdateService.startBackgroundDownload(
+          url: widget.updateInfo.apkUrl,
+          version: widget.updateInfo.latestVersion,
+        );
+        final downloadId = (started?['downloadId'] as num?)?.toInt();
+        final targetPath = started?['filePath'] as String?;
+        if (downloadId != null && downloadId > 0) {
+          if (!mounted) return;
+          setState(() {
+            _isBackgroundMode = true;
+            _bgDownloadId = downloadId;
+            _statusNote =
+                'Mengunduh di latar belakang (cek bar notifikasi atas). Anda boleh klik "Latar Belakang" untuk tetap memakai aplikasi.';
+          });
+
+          _bgPollTimer?.cancel();
+          _bgPollTimer =
+              Timer.periodic(const Duration(milliseconds: 350), (timer) async {
+            if (!mounted) {
+              timer.cancel();
+              return;
+            }
+            try {
+              final info =
+                  await AppUpdateService.getBackgroundDownloadProgress(
+                downloadId,
+              );
+              if (!mounted || info == null) return;
+              final status = (info['status'] as String?) ?? '';
+              final received = (info['receivedBytes'] as num?)?.toInt() ?? 0;
+              final total = (info['totalBytes'] as num?)?.toInt() ?? -1;
+              final path = (info['filePath'] as String?)?.isNotEmpty == true
+                  ? info['filePath'] as String
+                  : targetPath;
+
+              if (status == 'SUCCESSFUL') {
+                timer.cancel();
+                setState(() {
+                  _isDownloading = false;
+                  _isBackgroundMode = false;
+                  _receivedBytes = total > 0 ? total : received;
+                  _totalBytes = total;
+                  _downloadedFilePath = path;
+                  _statusNote =
+                      'Unduhan selesai! Membuka pemasang paket Android...';
+                });
+              } else if (status == 'FAILED' || status == 'CANCELLED') {
+                timer.cancel();
+                if (_isCancelled) {
+                  setState(() {
+                    _isDownloading = false;
+                    _isBackgroundMode = false;
+                    _bgDownloadId = null;
+                    _statusNote = null;
+                  });
+                } else {
+                  setState(() {
+                    _isDownloading = false;
+                    _isBackgroundMode = false;
+                    _bgDownloadId = null;
+                    _statusNote = null;
+                    _errorMessage =
+                        'Unduhan latar belakang terputus. Silakan coba lagi atau gunakan Unduh via Browser.';
+                  });
+                }
+              } else {
+                setState(() {
+                  _receivedBytes = received;
+                  _totalBytes = total;
+                });
+              }
+            } catch (_) {}
+          });
+          return;
+        }
+      } catch (_) {
+        // Fallback otomatis ke downloader in-app resumable jika DownloadManager tidak tersedia
+      }
+    }
 
     try {
       int lastUiUpdateMs = 0;
@@ -112,7 +220,10 @@ class _UpdateDialogState extends State<UpdateDialog> {
 
   @override
   void dispose() {
-    _isCancelled = true;
+    _bgPollTimer?.cancel();
+    if (!_isBackgroundMode) {
+      _isCancelled = true;
+    }
     super.dispose();
   }
 
@@ -126,7 +237,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
         progressValue != null ? (progressValue * 100).round() : 0;
 
     return PopScope(
-      canPop: !_isDownloading && !info.forceUpdate,
+      canPop: (!_isDownloading || _isBackgroundMode) && !info.forceUpdate,
       child: Dialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         backgroundColor: scheme.surface,
@@ -400,11 +511,40 @@ class _UpdateDialogState extends State<UpdateDialog> {
                   runSpacing: 8,
                   children: [
                     if (_isDownloading) ...[
+                      if (_isBackgroundMode)
+                        FilledButton.tonal(
+                          onPressed: _minimizeToBackground,
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: const Text(
+                            'Latar Belakang',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ),
                       TextButton(
                         onPressed: () {
+                          final bgId = _bgDownloadId;
+                          _bgPollTimer?.cancel();
                           setState(() {
                             _isCancelled = true;
+                            _isDownloading = false;
+                            _isBackgroundMode = false;
+                            _bgDownloadId = null;
                           });
+                          if (bgId != null) {
+                            AppUpdateService.cancelBackgroundDownload(bgId)
+                                .catchError((_) {});
+                          }
                           AppUpdateService.openInBrowser(info.apkUrl)
                               .catchError((_) {});
                         },
@@ -418,9 +558,19 @@ class _UpdateDialogState extends State<UpdateDialog> {
                       ),
                       TextButton(
                         onPressed: () {
+                          final bgId = _bgDownloadId;
+                          _bgPollTimer?.cancel();
                           setState(() {
                             _isCancelled = true;
+                            _isDownloading = false;
+                            _isBackgroundMode = false;
+                            _bgDownloadId = null;
+                            _statusNote = null;
                           });
+                          if (bgId != null) {
+                            AppUpdateService.cancelBackgroundDownload(bgId)
+                                .catchError((_) {});
+                          }
                         },
                         child: const Text(
                           'Batal Unduh',

@@ -1,6 +1,10 @@
 package com.example.grid_and_timemark
 
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -10,6 +14,7 @@ import android.graphics.Rect
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -48,8 +53,53 @@ class MainActivity : FlutterActivity() {
     private val VIDEO_CHANNEL = "id.tim.grid_and_timemark/video_watermark"
     private val ioExecutor = Executors.newCachedThreadPool()
     private var pendingApkPath: String? = null
+    private var activeDownloadId: Long = -1L
+    private var activeDownloadFilePath: String? = null
+    private var downloadReceiverRegistered: Boolean = false
     private var videoMethodChannel: MethodChannel? = null
     private var volumeShutterEnabled: Boolean = false
+
+    private val downloadCompleteReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent == null) return
+            when (intent.action) {
+                DownloadManager.ACTION_DOWNLOAD_COMPLETE -> {
+                    val completedId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                    if (completedId == -1L || completedId != activeDownloadId) return
+                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
+                    val query = DownloadManager.Query().setFilterById(completedId)
+                    dm.query(query)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                            val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else -1
+                            if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                val path = activeDownloadFilePath
+                                if (!path.isNullOrBlank()) {
+                                    val file = File(path)
+                                    if (file.exists() && file.length() > 100 * 1024) {
+                                        runOnUiThread {
+                                            requestOrLaunchApkInstaller(file)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                DownloadManager.ACTION_NOTIFICATION_CLICKED -> {
+                    val path = activeDownloadFilePath
+                    if (!path.isNullOrBlank()) {
+                        val file = File(path)
+                        if (file.exists() && file.length() > 100 * 1024) {
+                            runOnUiThread {
+                                requestOrLaunchApkInstaller(file)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     @OptIn(UnstableApi::class)
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -97,6 +147,127 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     } catch (e: Exception) {
                         result.error("OPEN_URL_ERROR", e.message ?: "Gagal membuka browser", null)
+                    }
+                }
+                "startBackgroundDownload" -> {
+                    val url = call.argument<String>("url")
+                    val title = call.argument<String>("title") ?: "Grid & TimeMark Update"
+                    val description = call.argument<String>("description") ?: "Mengunduh pembaruan aplikasi..."
+                    val fileName = call.argument<String>("fileName") ?: "Grid_TimeMark_update.apk"
+                    if (url.isNullOrBlank()) {
+                        result.error("INVALID_URL", "URL unduhan kosong", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                        if (dm == null) {
+                            result.error("NO_DOWNLOAD_MANAGER", "DownloadManager tidak tersedia", null)
+                            return@setMethodCallHandler
+                        }
+                        if (activeDownloadId != -1L) {
+                            try { dm.remove(activeDownloadId) } catch (_: Exception) {}
+                        }
+                        val downloadsDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                        val targetFile = File(downloadsDir, fileName)
+                        if (targetFile.exists()) {
+                            targetFile.delete()
+                        }
+
+                        ensureDownloadReceiverRegistered()
+
+                        val request = DownloadManager.Request(Uri.parse(url)).apply {
+                            setTitle(title)
+                            setDescription(description)
+                            setMimeType("application/vnd.android.package-archive")
+                            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            setDestinationInExternalFilesDir(
+                                this@MainActivity,
+                                Environment.DIRECTORY_DOWNLOADS,
+                                fileName
+                            )
+                            setAllowedOverMetered(true)
+                            setAllowedOverRoaming(true)
+                        }
+
+                        val downloadId = dm.enqueue(request)
+                        activeDownloadId = downloadId
+                        activeDownloadFilePath = targetFile.absolutePath
+
+                        result.success(
+                            mapOf(
+                                "downloadId" to downloadId,
+                                "filePath" to targetFile.absolutePath
+                            )
+                        )
+                    } catch (e: Exception) {
+                        result.error("DOWNLOAD_START_ERROR", e.message ?: "Gagal memulai unduhan latar belakang", null)
+                    }
+                }
+                "getDownloadProgress" -> {
+                    val downloadId = (call.argument<Number>("downloadId")?.toLong()) ?: activeDownloadId
+                    if (downloadId <= 0L) {
+                        result.success(mapOf("status" to "NONE", "receivedBytes" to 0L, "totalBytes" to -1L))
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                        if (dm == null) {
+                            result.success(mapOf("status" to "FAILED", "receivedBytes" to 0L, "totalBytes" to -1L))
+                            return@setMethodCallHandler
+                        }
+                        val query = DownloadManager.Query().setFilterById(downloadId)
+                        var statusStr = "UNKNOWN"
+                        var received = 0L
+                        var total = -1L
+                        var reason = 0
+                        dm.query(query)?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val stIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                                val dlIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                                val totIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                                val rsnIdx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
+                                val st = if (stIdx >= 0) cursor.getInt(stIdx) else -1
+                                received = if (dlIdx >= 0) cursor.getLong(dlIdx) else 0L
+                                total = if (totIdx >= 0) cursor.getLong(totIdx) else -1L
+                                reason = if (rsnIdx >= 0) cursor.getInt(rsnIdx) else 0
+                                statusStr = when (st) {
+                                    DownloadManager.STATUS_PENDING -> "PENDING"
+                                    DownloadManager.STATUS_RUNNING -> "RUNNING"
+                                    DownloadManager.STATUS_PAUSED -> "PAUSED"
+                                    DownloadManager.STATUS_SUCCESSFUL -> "SUCCESSFUL"
+                                    DownloadManager.STATUS_FAILED -> "FAILED"
+                                    else -> "UNKNOWN"
+                                }
+                            } else {
+                                statusStr = "CANCELLED"
+                            }
+                        }
+                        result.success(
+                            mapOf(
+                                "status" to statusStr,
+                                "receivedBytes" to received,
+                                "totalBytes" to total,
+                                "reason" to reason,
+                                "filePath" to (activeDownloadFilePath ?: "")
+                            )
+                        )
+                    } catch (e: Exception) {
+                        result.error("PROGRESS_ERROR", e.message ?: "Gagal membaca progress unduhan", null)
+                    }
+                }
+                "cancelBackgroundDownload" -> {
+                    val downloadId = (call.argument<Number>("downloadId")?.toLong()) ?: activeDownloadId
+                    try {
+                        if (downloadId > 0L) {
+                            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                            dm?.remove(downloadId)
+                            if (downloadId == activeDownloadId) {
+                                activeDownloadId = -1L
+                            }
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("CANCEL_ERROR", e.message ?: "Gagal membatalkan unduhan", null)
                     }
                 }
                 else -> result.notImplemented()
@@ -679,6 +850,46 @@ class MainActivity : FlutterActivity() {
         try { rawFile.delete() } catch (_: Exception) {}
 
         return outFile.absolutePath
+    }
+
+    override fun onDestroy() {
+        if (downloadReceiverRegistered) {
+            try {
+                unregisterReceiver(downloadCompleteReceiver)
+            } catch (_: Exception) {}
+            downloadReceiverRegistered = false
+        }
+        super.onDestroy()
+    }
+
+    private fun ensureDownloadReceiverRegistered() {
+        if (downloadReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+            addAction(DownloadManager.ACTION_NOTIFICATION_CLICKED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(downloadCompleteReceiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(downloadCompleteReceiver, filter)
+        }
+        downloadReceiverRegistered = true
+    }
+
+    private fun requestOrLaunchApkInstaller(file: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingApkPath = file.absolutePath
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(settingsIntent)
+        } else {
+            launchApkInstaller(file)
+        }
     }
 
     private fun launchApkInstaller(file: File) {

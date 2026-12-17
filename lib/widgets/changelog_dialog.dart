@@ -39,9 +39,9 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
             'Mode Foto kini memakai sensor penuh 4:3 tanpa crop 16:9, sehingga lebar 1x sama dengan kamera bawaan HP dan tetap instan tanpa delay.',
       ),
       _ChangelogItem(
-        title: 'Auto-Update Lebih Stabil (CDN Asia & Auto-Resume)',
+        title: 'Unduh Update di Latar Belakang & Notif Cek Update',
         description:
-            'Unduhan pembaruan otomatis melanjutkan dari byte terakhir jika sinyal terputus, didukung server Azure CDN Asia Tenggara.',
+            'Pembaruan kini bisa diunduh di latar belakang lewat bar notifikasi Android, ditambah badge notif di tombol Cek Update jika ditunda.',
       ),
     ],
   );
