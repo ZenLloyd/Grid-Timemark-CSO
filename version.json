@@ -1,21 +1,21 @@
 {
-  "version": "1.2.2",
-  "buildNumber": 13,
+  "version": "1.2.3",
+  "buildNumber": 14,
   "apkUrl": "https://github.com/ZenLloyd/Grid-Timemark-CSO/releases/download/latest/Grid_TimeMark_alpha.apk",
-  "releaseDate": "2026-12-17",
+  "releaseDate": "2026-12-19",
   "forceUpdate": false,
   "changelog": [
     {
-      "title": "Pengatur Kecerahan & Tap-to-Focus Kamera",
-      "description": "Ketuk layar viewfinder untuk mengunci fokus, lalu geser naik/turun 1 jari untuk mengatur kecerahan (EV) secara mulus seperti kamera bawaan."
+      "title": "Auto-Rotate Landscape (Foto & Watermark Ikut Miring)",
+      "description": "Saat HP dimiringkan 90°, jam, tanggal, lokasi, peta mini, dan hasil foto/video otomatis berputar tegak lurus landscape walau kunci rotasi HP mati."
     },
     {
-      "title": "Fix Sudut Pandang Kamera 1x (Sensor Penuh 4:3)",
-      "description": "Mode Foto kini memakai sensor penuh 4:3 tanpa crop 16:9, sehingga lebar 1x sama dengan kamera bawaan HP dan tetap instan tanpa delay."
+      "title": "Deteksi Lensa Ultrawide (0.5x / 0.6x) Multi-HP",
+      "description": "Dukungan jalur Camera2 native untuk lensa ultrawide terpisah/fisik di berbagai merek HP, plus ringkasan Info Lensa HP di menu pengaturan."
     },
     {
-      "title": "Unduh Update di Latar Belakang & Notif Cek Update",
-      "description": "Pembaruan kini bisa diunduh di latar belakang lewat bar notifikasi Android, ditambah badge notif di tombol Cek Update jika ditunda."
+      "title": "Perapian Tampilan Watermark Tengah",
+      "description": "Ikon pin lokasi di Watermark Tengah dihapus agar teks alamat rata tengah lebih bersih dan presisi."
     }
   ]
 }

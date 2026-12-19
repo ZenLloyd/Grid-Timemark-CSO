@@ -25,28 +25,49 @@ class _ChangelogDialogState extends State<ChangelogDialog> {
   bool _showHistory = false;
 
   static const _ChangelogRelease _latestRelease = _ChangelogRelease(
-    version: '1.2.2',
-    date: '17 Des 2026',
+    version: '1.2.3',
+    date: '19 Des 2026',
     items: [
       _ChangelogItem(
-        title: 'Pengatur Kecerahan & Tap-to-Focus Kamera',
+        title: 'Auto-Rotate Landscape (Foto & Watermark Ikut Miring)',
         description:
-            'Ketuk layar viewfinder untuk mengunci fokus, lalu geser naik/turun 1 jari untuk mengatur kecerahan (EV) secara mulus seperti kamera bawaan.',
+            'Saat HP dimiringkan 90°, jam, tanggal, lokasi, peta mini, dan hasil foto/video otomatis berputar tegak lurus landscape walau kunci rotasi HP mati.',
       ),
       _ChangelogItem(
-        title: 'Fix Sudut Pandang Kamera 1x (Sensor Penuh 4:3)',
+        title: 'Deteksi Lensa Ultrawide (0.5x / 0.6x) Multi-HP',
         description:
-            'Mode Foto kini memakai sensor penuh 4:3 tanpa crop 16:9, sehingga lebar 1x sama dengan kamera bawaan HP dan tetap instan tanpa delay.',
+            'Dukungan jalur Camera2 native untuk lensa ultrawide terpisah/fisik di berbagai merek HP, plus ringkasan Info Lensa HP di menu pengaturan.',
       ),
       _ChangelogItem(
-        title: 'Unduh Update di Latar Belakang & Notif Cek Update',
+        title: 'Perapian Tampilan Watermark Tengah',
         description:
-            'Pembaruan kini bisa diunduh di latar belakang lewat bar notifikasi Android, ditambah badge notif di tombol Cek Update jika ditunda.',
+            'Ikon pin lokasi di Watermark Tengah dihapus agar teks alamat rata tengah lebih bersih dan presisi.',
       ),
     ],
   );
 
   static const List<_ChangelogRelease> _historyReleases = [
+    _ChangelogRelease(
+      version: '1.2.2',
+      date: '17 Des 2026',
+      items: [
+        _ChangelogItem(
+          title: 'Pengatur Kecerahan & Tap-to-Focus Kamera',
+          description:
+              'Ketuk layar viewfinder untuk mengunci fokus, lalu geser naik/turun 1 jari untuk mengatur kecerahan (EV) secara mulus seperti kamera bawaan.',
+        ),
+        _ChangelogItem(
+          title: 'Fix Sudut Pandang Kamera 1x (Sensor Penuh 4:3)',
+          description:
+              'Mode Foto kini memakai sensor penuh 4:3 tanpa crop 16:9, sehingga lebar 1x sama dengan kamera bawaan HP dan tetap instan tanpa delay.',
+        ),
+        _ChangelogItem(
+          title: 'Unduh Update di Latar Belakang & Notif Cek Update',
+          description:
+              'Pembaruan kini bisa diunduh di latar belakang lewat bar notifikasi Android, ditambah badge notif di tombol Cek Update jika ditunda.',
+        ),
+      ],
+    ),
     _ChangelogRelease(
       version: '1.2.1',
       date: '12 Des 2026',

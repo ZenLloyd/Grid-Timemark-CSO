@@ -27,6 +27,7 @@ List<double> buildHardwareZoomPresets({
   required double maxZoom,
   required bool isFrontCamera,
   required bool hasUltrawideBackLens,
+  double ultrawidePresetZoom = 0.6,
 }) {
   final presets = <double>[];
 
@@ -34,7 +35,7 @@ List<double> buildHardwareZoomPresets({
     if (minZoom < 0.95) {
       presets.add(double.parse(minZoom.toStringAsFixed(1)));
     } else if (hasUltrawideBackLens) {
-      presets.add(0.6);
+      presets.add(double.parse(ultrawidePresetZoom.clamp(0.5, 0.8).toStringAsFixed(1)));
     }
   }
 

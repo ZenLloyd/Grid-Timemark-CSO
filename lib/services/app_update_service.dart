@@ -5,8 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-const String kCurrentAppVersion = '1.2.2';
-const int kCurrentBuildNumber = 13;
+const String kCurrentAppVersion = '1.2.3';
+const int kCurrentBuildNumber = 14;
 const bool kIsStoreBuild =
     bool.fromEnvironment('STORE_BUILD', defaultValue: false);
 

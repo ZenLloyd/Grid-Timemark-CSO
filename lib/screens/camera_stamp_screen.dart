@@ -220,7 +220,22 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   double _baseScaleZoom = 1.0;
   double _minAvailableZoom = 1.0;
   double _maxAvailableZoom = 8.0;
+  double _logicalHardwareMinZoom = 1.0;
+  double _ultrawideDisplayZoom = 0.6;
   bool _hasUltrawideBackLens = false;
+  bool _needsPresetFallbackForUltrawide = false;
+  bool _isUsingUltrawidePresetFallback = false;
+  String? _nativeUltrawideCameraId;
+  String? _nativeUltrawideParentLogicalId;
+  bool _nativeUltrawideUsePhysicalRouting = false;
+  bool _isNativeUltrawideActive = false;
+  bool _isSwitchingUltrawide = false;
+  int? _nativeUltrawideTextureId;
+  double _nativeUltrawidePreviewW = 1440;
+  double _nativeUltrawidePreviewH = 1080;
+  int _nativeUltrawideSensorOrientation = 90;
+  bool _nativeUltrawideHandlesRotation = false;
+  Map<String, dynamic>? _cachedLensInfo;
   int? _ultrawideCameraIndex;
   int _primaryBackCameraIndex = 0;
   bool _isUsingSecondaryUltrawideLens = false;
@@ -229,6 +244,10 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   DateTime? _lastViewfinderTapTime;
   bool _showShutterFlash = false;
   bool _hideUiForInstantCapture = false;
+
+  // Orientasi fisik perangkat (0, 90, 180, 270) dari sensor gravitasi native Android
+  // sehingga watermark & hasil foto otomatis miring (landscape) walau Auto-Rotate HP mati!
+  int _deviceOrientationDeg = 0;
 
   // Tap-to-focus + Pengatur Kecerahan (Exposure Compensation / EV) gaya kamera bawaan
   double _minExposureOffset = -2.0;
@@ -313,16 +332,89 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     _requestInitialPermissionsAndInit();
   }
 
+  /// Putaran UI searah jarum jam (dalam 90° quarterTurns) agar watermark terbaca tegak
+  /// saat HP dimiringkan:
+  /// - 0°   (portrait tegak)             -> 0 turns, bitmap rotate 0°
+  /// - 270° (landscape, sisi kanan atas) -> 1 turn (+90° CW), bitmap rotate 270° (-90°)
+  /// - 90°  (landscape, sisi kiri atas)  -> 3 turns (-90°), bitmap rotate 90° (+90°)
+  /// - 180° (terbalik)                   -> 2 turns (180°), bitmap rotate 180°
+  int get _watermarkUiQuarterTurns {
+    switch (_deviceOrientationDeg) {
+      case 270:
+        return 1;
+      case 90:
+        return 3;
+      case 180:
+        return 2;
+      default:
+        return 0;
+    }
+  }
+
+  /// Derajat rotasi searah jarum jam untuk meluruskan gambar hasil capture (PixelCopy/Video)
+  /// agar foto landscape tersimpan tegak lurus horizontal di Galeri & WhatsApp.
+  int get _captureBitmapRotationDegrees {
+    switch (_deviceOrientationDeg) {
+      case 270:
+        return 270;
+      case 90:
+        return 90;
+      case 180:
+        return 180;
+      default:
+        return 0;
+    }
+  }
+
+  double get _uiIconTurns {
+    switch (_deviceOrientationDeg) {
+      case 270:
+        return 0.25;
+      case 90:
+        return -0.25;
+      case 180:
+        return 0.5;
+      default:
+        return 0.0;
+    }
+  }
+
+  bool get _isLandscapeOrientation =>
+      _deviceOrientationDeg == 90 || _deviceOrientationDeg == 270;
+
   void _enableVolumeDownShutter() {
     if (!Platform.isAndroid) return;
     _videoWatermarkChannel.setMethodCallHandler((call) async {
-      if (call.method == 'onVolumeDownShutter' && mounted) {
+      if (!mounted) return;
+      if (call.method == 'onVolumeDownShutter') {
         _captureAndStampPhoto();
+      } else if (call.method == 'onDeviceOrientationChanged') {
+        final args = call.arguments;
+        final deg = (args is Map ? (args['degrees'] as num?)?.toInt() : null) ?? 0;
+        if (deg != _deviceOrientationDeg &&
+            (deg == 0 || deg == 90 || deg == 180 || deg == 270)) {
+          setState(() {
+            _deviceOrientationDeg = deg;
+          });
+        }
       }
     });
     _videoWatermarkChannel
         .invokeMethod('setVolumeShutterEnabled', {'enabled': true})
         .catchError((_) {});
+    _videoWatermarkChannel
+        .invokeMethod<int>('setOrientationListenerEnabled', {'enabled': true})
+        .then((initialDeg) {
+      if (mounted &&
+          initialDeg != null &&
+          initialDeg != _deviceOrientationDeg &&
+          (initialDeg == 0 ||
+              initialDeg == 90 ||
+              initialDeg == 180 ||
+              initialDeg == 270)) {
+        setState(() => _deviceOrientationDeg = initialDeg);
+      }
+    }).catchError((_) {});
   }
 
   void _disableVolumeDownShutter() {
@@ -331,10 +423,13 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     _videoWatermarkChannel
         .invokeMethod('setVolumeShutterEnabled', {'enabled': false})
         .catchError((_) {});
+    _videoWatermarkChannel
+        .invokeMethod('setOrientationListenerEnabled', {'enabled': false})
+        .catchError((_) {});
   }
 
   /// Langsung meminta izin Kamera, Lokasi GPS, dan Penyimpanan/Media saat masuk
-  /// mode Foto Mark agar GPS & album Foto Lokal langsung aktif tanpa nyangkut.
+  /// mode Foto Mark agar GPS, lensa Ultrawide, & album Foto Lokal langsung aktif.
   Future<void> _requestInitialPermissionsAndInit() async {
     try {
       await [
@@ -345,6 +440,17 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         Permission.storage,
       ].request();
     } catch (_) {}
+    if (!mounted) return;
+
+    // Segarkan daftar kamera setelah izin kamera diberikan agar lensa belakang
+    // tambahan (Ultrawide) yang sebelumnya tersembunyi bisa langsung terdeteksi.
+    try {
+      final refreshed = await availableCameras();
+      if (refreshed.isNotEmpty) {
+        globalCameras = refreshed;
+      }
+    } catch (_) {}
+
     if (!mounted) return;
     _initCamera(_selectedCameraIndex);
     _refreshLiveGpsLocation();
@@ -514,12 +620,27 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     _zoomNotifier.dispose();
     _exposureUiNotifier.dispose();
     _isDraggingExposureNotifier.dispose();
+    if (_isNativeUltrawideActive) {
+      _videoWatermarkChannel
+          .invokeMethod('stopNativeUltrawidePreview')
+          .catchError((_) {});
+    }
     _cameraController?.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_isNativeUltrawideActive) {
+      if (state == AppLifecycleState.inactive) {
+        _videoWatermarkChannel
+            .invokeMethod('stopNativeUltrawidePreview')
+            .catchError((_) {});
+      } else if (state == AppLifecycleState.resumed) {
+        _enterNativeUltrawideMode();
+      }
+      return;
+    }
     final CameraController? cameraController = _cameraController;
     if (cameraController == null || !cameraController.value.isInitialized) {
       return;
@@ -542,21 +663,101 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     });
   }
 
-  Future<void> _initCamera(int cameraIndex, {double? targetZoom}) async {
+  Future<void> _initCamera(
+    int cameraIndex, {
+    double? targetZoom,
+    bool preferUltrawidePreset = false,
+  }) async {
+    if (globalCameras.isEmpty) {
+      try {
+        globalCameras = await availableCameras();
+      } catch (_) {}
+    }
     if (globalCameras.isEmpty) return;
 
-    // Deteksi apakah HP memiliki beberapa lensa belakang (mis. Main + Ultrawide)
+    // Deteksi lensa belakang asli lewat Camera2 native (panjang fokus 35mm eq + CONTROL_ZOOM_RATIO_RANGE)
+    // agar lensa Ultrawide terpisah atau multi-camera logical selalu terpilih akurat (bukan lensa makro/depth).
+    if (Platform.isAndroid && _cachedLensInfo == null) {
+      try {
+        final rawMap = await _videoWatermarkChannel
+            .invokeMapMethod<String, dynamic>('detectBackCameraLenses');
+        if (rawMap != null) {
+          _cachedLensInfo = rawMap;
+        }
+      } catch (_) {}
+    }
+
     final backIndices = <int>[];
     for (int i = 0; i < globalCameras.length; i++) {
       if (globalCameras[i].lensDirection == CameraLensDirection.back) {
         backIndices.add(i);
       }
     }
+
     if (backIndices.isNotEmpty) {
-      _primaryBackCameraIndex = backIndices.first;
-      if (backIndices.length > 1) {
+      final primaryId = _cachedLensInfo?['primaryBackId'] as String?;
+      final ultrawideId = _cachedLensInfo?['ultrawideBackId'] as String?;
+      final nativeUltraId = _cachedLensInfo?['nativeUltrawideId'] as String?;
+      final nativeParentId =
+          _cachedLensInfo?['nativeParentLogicalId'] as String?;
+      final ultraMode = _cachedLensInfo?['ultrawideMode'] as String?;
+      final nativeUltraZoom =
+          (_cachedLensInfo?['ultrawideZoomRatio'] as num?)?.toDouble();
+      final nativeLogicalMin =
+          (_cachedLensInfo?['logicalMinZoom'] as num?)?.toDouble() ?? 1.0;
+
+      _logicalHardwareMinZoom = nativeLogicalMin;
+      if (nativeUltraZoom != null &&
+          nativeUltraZoom >= 0.45 &&
+          nativeUltraZoom <= 0.85) {
+        _ultrawideDisplayZoom =
+            double.parse(nativeUltraZoom.toStringAsFixed(1));
+      }
+
+      if ((ultraMode == 'native_physical' || ultraMode == 'native_direct') &&
+          nativeUltraId != null &&
+          nativeUltraId.isNotEmpty) {
+        _nativeUltrawideCameraId = nativeUltraId;
+        _nativeUltrawideParentLogicalId = nativeParentId;
+        _nativeUltrawideUsePhysicalRouting = ultraMode == 'native_physical';
+      } else {
+        _nativeUltrawideCameraId = null;
+        _nativeUltrawideParentLogicalId = null;
+        _nativeUltrawideUsePhysicalRouting = false;
+      }
+
+      // Cocokkan primaryBackId dengan globalCameras
+      final matchedPrimary = primaryId != null
+          ? backIndices
+              .where((idx) => globalCameras[idx].name == primaryId)
+              .firstOrNull
+          : null;
+      _primaryBackCameraIndex = matchedPrimary ?? backIndices.first;
+
+      // Cocokkan ultrawideBackId dengan globalCameras (hanya jika benar-benar lensa lebar)
+      final matchedUltra = ultrawideId != null
+          ? backIndices
+              .where((idx) => globalCameras[idx].name == ultrawideId)
+              .firstOrNull
+          : null;
+      if (matchedUltra != null && matchedUltra != _primaryBackCameraIndex) {
+        _hasUltrawideBackLens = true;
+        _ultrawideCameraIndex = matchedUltra;
+      } else if (_cachedLensInfo == null && backIndices.length > 1) {
         _hasUltrawideBackLens = true;
         _ultrawideCameraIndex = backIndices[1];
+      } else {
+        _hasUltrawideBackLens = false;
+        _ultrawideCameraIndex = null;
+      }
+
+      // Jika pertama kali masuk kamera belakang, pakai lensa utama yang akurat
+      if (!_isUsingSecondaryUltrawideLens &&
+          cameraIndex < globalCameras.length &&
+          globalCameras[cameraIndex].lensDirection ==
+              CameraLensDirection.back) {
+        cameraIndex = _primaryBackCameraIndex;
+        _selectedCameraIndex = _primaryBackCameraIndex;
       }
     }
 
@@ -572,17 +773,25 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     // sedangkan Mode Foto memakai ResolutionPreset.max (sensor penuh 4:3 asli)
     // agar bidang pandang 1x lebar & sama persis dengan kamera bawaan HP
     // (tanpa crop 16:9), namun tetap 0-delay karena jepret foto memakai PixelCopy.
+    // Jika preferUltrawidePreset=true (HP yang mengunci <1x pada preset max 50MP),
+    // gunakan veryHigh/high agar lensa ultrawide 8MP/12MP aktif!
     const presetsToTry = [
       ResolutionPreset.veryHigh,
       ResolutionPreset.high,
       ResolutionPreset.medium,
     ];
-    const photoPresetsToTry = [
-      ResolutionPreset.max,
-      ResolutionPreset.veryHigh,
-      ResolutionPreset.high,
-      ResolutionPreset.medium,
-    ];
+    final photoPresetsToTry = preferUltrawidePreset
+        ? const [
+            ResolutionPreset.veryHigh,
+            ResolutionPreset.high,
+            ResolutionPreset.medium,
+          ]
+        : const [
+            ResolutionPreset.max,
+            ResolutionPreset.veryHigh,
+            ResolutionPreset.high,
+            ResolutionPreset.medium,
+          ];
 
     CameraController? controller;
     try {
@@ -633,10 +842,28 @@ class _CameraStampScreenState extends State<CameraStampScreen>
 
       _minAvailableZoom = hwMinZoom;
       _maxAvailableZoom = hwMaxZoom > hwMinZoom ? hwMaxZoom : 8.0;
+      _isUsingUltrawidePresetFallback = preferUltrawidePreset;
+
+      // Beberapa HP mid-range mengunci minZoom ke 1.0 saat preset max (50MP/64MP)
+      // aktif, padahal CONTROL_ZOOM_RATIO_RANGE hardware punya <1.0x (ultrawide 8MP/12MP).
+      if (!preferUltrawidePreset &&
+          !_isFrontCameraActive &&
+          hwMinZoom >= 0.95 &&
+          _logicalHardwareMinZoom < 0.95) {
+        _needsPresetFallbackForUltrawide = true;
+        _ultrawideDisplayZoom =
+            double.parse(_logicalHardwareMinZoom.clamp(0.5, 0.8).toStringAsFixed(1));
+      } else if (hwMinZoom < 0.95) {
+        _needsPresetFallbackForUltrawide = false;
+        _ultrawideDisplayZoom =
+            double.parse(hwMinZoom.clamp(0.5, 0.8).toStringAsFixed(1));
+      }
 
       final initialZoom = (targetZoom ?? 1.0).clamp(hwMinZoom, _maxAvailableZoom);
       await controller.setZoomLevel(initialZoom);
-      _currentZoom = _isUsingSecondaryUltrawideLens ? 0.6 : initialZoom;
+      _currentZoom = _isUsingSecondaryUltrawideLens
+          ? _ultrawideDisplayZoom
+          : initialZoom;
       _zoomNotifier.value = _currentZoom;
 
       // Baca rentang exposure (kecerahan EV) asli dari sensor kamera HP
@@ -676,14 +903,139 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         CameraLensDirection.front;
   }
 
+  bool get _hasAnyUltrawideSupport =>
+      !_isFrontCameraActive &&
+      (_minAvailableZoom < 0.95 ||
+          _hasUltrawideBackLens ||
+          _needsPresetFallbackForUltrawide ||
+          (_nativeUltrawideCameraId != null &&
+              _bottomMode == TimemarkBottomMode.foto));
+
   double get _effectiveMinZoom {
     if (!_isFrontCameraActive) {
       if (_minAvailableZoom < 0.95) {
         return double.parse(_minAvailableZoom.toStringAsFixed(1));
       }
-      if (_hasUltrawideBackLens) return 0.6;
+      if (_hasUltrawideBackLens ||
+          _needsPresetFallbackForUltrawide ||
+          (_nativeUltrawideCameraId != null &&
+              _bottomMode == TimemarkBottomMode.foto)) {
+        return _ultrawideDisplayZoom;
+      }
     }
     return _minAvailableZoom;
+  }
+
+  Future<void> _enterNativeUltrawideMode() async {
+    if (!Platform.isAndroid ||
+        _nativeUltrawideCameraId == null ||
+        _isSwitchingUltrawide) {
+      return;
+    }
+    _isSwitchingUltrawide = true;
+    try {
+      // Lepaskan CameraX terlebih dahulu agar hardware kamera bebas dibuka Camera2
+      final prev = _cameraController;
+      _cameraController = null;
+      if (prev != null) {
+        try {
+          await prev.dispose();
+        } catch (_) {}
+      }
+
+      Map<String, dynamic>? started;
+      try {
+        started = await _videoWatermarkChannel
+            .invokeMapMethod<String, dynamic>('startNativeUltrawidePreview', {
+          'cameraId': _nativeUltrawideCameraId,
+          'parentLogicalId': _nativeUltrawideParentLogicalId,
+          'usePhysicalRouting': _nativeUltrawideUsePhysicalRouting,
+          'flashTorch': _flashMode == FlashMode.torch,
+        });
+      } catch (_) {
+        // Jika routing physical gagal (sering terjadi di Xiaomi/Redmi), coba buka ID langsung!
+        if (_nativeUltrawideUsePhysicalRouting) {
+          try {
+            started = await _videoWatermarkChannel.invokeMapMethod<String,
+                dynamic>('startNativeUltrawidePreview', {
+              'cameraId': _nativeUltrawideCameraId,
+              'parentLogicalId': null,
+              'usePhysicalRouting': false,
+              'flashTorch': _flashMode == FlashMode.torch,
+            });
+            if (started != null) {
+              _nativeUltrawideUsePhysicalRouting = false;
+            }
+          } catch (_) {
+            started = null;
+          }
+        }
+      }
+
+      final texId = (started?['textureId'] as num?)?.toInt();
+      if (started != null && texId != null) {
+        if (!mounted) return;
+        final minEv = (started['minEv'] as num?)?.toDouble() ?? -2.0;
+        final maxEv = (started['maxEv'] as num?)?.toDouble() ?? 2.0;
+        final stepEv = (started['stepEv'] as num?)?.toDouble() ?? 0.1;
+        setState(() {
+          _isNativeUltrawideActive = true;
+          _nativeUltrawideTextureId = texId;
+          _nativeUltrawidePreviewW =
+              (started!['width'] as num?)?.toDouble() ?? 1440;
+          _nativeUltrawidePreviewH =
+              (started['height'] as num?)?.toDouble() ?? 1080;
+          _nativeUltrawideSensorOrientation =
+              (started['sensorOrientation'] as num?)?.toInt() ?? 90;
+          _nativeUltrawideHandlesRotation =
+              (started['handlesCropAndRotation'] as bool?) ?? false;
+          _minExposureOffset = minEv.clamp(-3.0, 0.0);
+          _maxExposureOffset = (maxEv > minEv ? maxEv : 2.0).clamp(0.0, 3.0);
+          _exposureStepSize = stepEv > 0 ? stepEv : 0.1;
+          _currentExposureOffset = 0.0;
+          _currentExposureNorm = 0.5;
+          _exposureUiNotifier.value = 0.5;
+          _currentZoom = _ultrawideDisplayZoom;
+          _zoomNotifier.value = _ultrawideDisplayZoom;
+        });
+      } else {
+        // Firmware HP mengunci akses lensa ultrawide untuk aplikasi pihak ketiga
+        _nativeUltrawideCameraId = null;
+        _isNativeUltrawideActive = false;
+        _nativeUltrawideTextureId = null;
+        if (mounted) {
+          ScaffoldMessenger.of(context).clearSnackBars();
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Lensa ultrawide dikunci oleh sistem HP ini (kembali ke 1x).',
+              ),
+              duration: Duration(seconds: 2),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+        await _initCamera(_primaryBackCameraIndex, targetZoom: 1.0);
+      }
+    } finally {
+      _isSwitchingUltrawide = false;
+    }
+  }
+
+  Future<void> _exitNativeUltrawideMode() async {
+    if (!_isNativeUltrawideActive) return;
+    try {
+      await _videoWatermarkChannel.invokeMethod('stopNativeUltrawidePreview');
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _isNativeUltrawideActive = false;
+        _nativeUltrawideTextureId = null;
+      });
+    } else {
+      _isNativeUltrawideActive = false;
+      _nativeUltrawideTextureId = null;
+    }
   }
 
   void _openZoomWheel() {
@@ -737,6 +1089,66 @@ class _CameraStampScreenState extends State<CameraStampScreen>
 
   Future<void> _setCameraZoom(double zoom, {bool keepWheelOpen = false}) async {
     final controller = _cameraController;
+
+    // Jika HP menyembunyikan Ultrawide di physicalCameraIds / hidden OEM ID (jalur Native Camera2)
+    if (zoom < 1.0 &&
+        _bottomMode == TimemarkBottomMode.foto &&
+        _minAvailableZoom >= 0.95 &&
+        !_hasUltrawideBackLens &&
+        !_needsPresetFallbackForUltrawide &&
+        _nativeUltrawideCameraId != null) {
+      if (!_isNativeUltrawideActive) {
+        await _enterNativeUltrawideMode();
+      }
+      if (!mounted) return;
+      if (!keepWheelOpen && _showZoomWheel) {
+        setState(() => _showZoomWheel = false);
+      }
+      return;
+    }
+
+    // Jika kembali dari jalur Native Camera2 Ultrawide ke >= 1.0x
+    if (zoom >= 1.0 && _isNativeUltrawideActive) {
+      await _exitNativeUltrawideMode();
+      await _initCamera(_primaryBackCameraIndex, targetZoom: zoom);
+      if (!mounted) return;
+      if (!keepWheelOpen && _showZoomWheel) {
+        setState(() => _showZoomWheel = false);
+      }
+      return;
+    }
+
+    // Jika HP mengunci <1.0x saat ResolutionPreset.max (50MP), pindah sementara ke
+    // preset veryHigh/high agar lensa Ultrawide 8MP/12MP dari logical multi-camera aktif!
+    if (zoom < 1.0 &&
+        _minAvailableZoom >= 0.95 &&
+        _needsPresetFallbackForUltrawide &&
+        !_isUsingUltrawidePresetFallback) {
+      await _initCamera(
+        _primaryBackCameraIndex,
+        targetZoom: zoom,
+        preferUltrawidePreset: true,
+      );
+      if (!mounted) return;
+      if (!keepWheelOpen && _showZoomWheel) {
+        setState(() => _showZoomWheel = false);
+      }
+      return;
+    }
+
+    // Jika kembali dari mode fallback ultrawide ke >= 1.0x, kembalikan sensor penuh 4:3 (max)
+    if (zoom >= 1.0 && _isUsingUltrawidePresetFallback) {
+      await _initCamera(
+        _primaryBackCameraIndex,
+        targetZoom: zoom,
+        preferUltrawidePreset: false,
+      );
+      if (!mounted) return;
+      if (!keepWheelOpen && _showZoomWheel) {
+        setState(() => _showZoomWheel = false);
+      }
+      return;
+    }
 
     // Jika HP memisahkan lensa Ultrawide sebagai kamera belakang ke-2 (bukan via minZoom < 1.0)
     if (zoom < 1.0 &&
@@ -835,6 +1247,11 @@ class _CameraStampScreenState extends State<CameraStampScreen>
 
     _currentExposureOffset = finalEv;
 
+    if (_isNativeUltrawideActive) {
+      _dispatchHardwareExposure(finalEv);
+      return;
+    }
+
     final controller = _cameraController;
     if (controller != null && controller.value.isInitialized) {
       _dispatchHardwareExposure(finalEv);
@@ -846,7 +1263,10 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   /// pada sensor Camera2 berjalan mulus di setiap frame kamera.
   void _dispatchHardwareExposure(double targetEv, {bool immediate = false}) {
     final controller = _cameraController;
-    if (controller == null || !controller.value.isInitialized) return;
+    if (!_isNativeUltrawideActive &&
+        (controller == null || !controller.value.isInitialized)) {
+      return;
+    }
 
     final now = DateTime.now();
     final elapsedMs = _lastExposureDispatchTime == null
@@ -857,7 +1277,13 @@ class _CameraStampScreenState extends State<CameraStampScreen>
       _exposureThrottleTimer?.cancel();
       _pendingHardwareExposure = null;
       _lastExposureDispatchTime = now;
-      controller.setExposureOffset(targetEv).catchError((_) => targetEv);
+      if (_isNativeUltrawideActive) {
+        _videoWatermarkChannel
+            .invokeMethod('setNativeUltrawideExposure', {'ev': targetEv})
+            .catchError((_) {});
+      } else {
+        controller!.setExposureOffset(targetEv).catchError((_) => targetEv);
+      }
     } else {
       _pendingHardwareExposure = targetEv;
       if (_exposureThrottleTimer == null || !_exposureThrottleTimer!.isActive) {
@@ -912,7 +1338,11 @@ class _CameraStampScreenState extends State<CameraStampScreen>
 
   Future<void> _switchCamera() async {
     if (globalCameras.length < 2) return;
+    if (_isNativeUltrawideActive) {
+      await _exitNativeUltrawideMode();
+    }
     _isUsingSecondaryUltrawideLens = false;
+    _isUsingUltrawidePresetFallback = false;
     _focusOverlayHideTimer?.cancel();
     _showFocusExposureOverlay = false;
     _isDraggingExposure = false;
@@ -1037,6 +1467,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                 'inputPath': videoFile.path,
                 'watermarkPath': wmPngPath,
                 'outputPath': outPath,
+                'rotationDegrees': _captureBitmapRotationDegrees,
               },
             );
             if (stamped != null && File(stamped).existsSync()) {
@@ -1137,12 +1568,15 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     final shutterAddress = _addressText;
 
     final controller = _cameraController;
+    final hasLiveCamera = _isNativeUltrawideActive ||
+        (controller != null && controller.value.isInitialized);
     final canUseZeroLagPixelCopy = Platform.isAndroid &&
         _pickedGalleryBackground == null &&
-        controller != null &&
-        controller.value.isInitialized &&
+        hasLiveCamera &&
         _timerSeconds == 0 &&
-        (_flashMode == FlashMode.off || _flashMode == FlashMode.torch);
+        (_isNativeUltrawideActive ||
+            _flashMode == FlashMode.off ||
+            _flashMode == FlashMode.torch);
 
     if (canUseZeroLagPixelCopy) {
       ScaffoldMessenger.of(context).removeCurrentSnackBar();
@@ -1185,6 +1619,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
               'height': heightPx,
               'outputPath': outPath,
               'quality': 94,
+              'rotationDegrees': _captureBitmapRotationDegrees,
             },
           );
 
@@ -1286,6 +1721,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
           wmImage: wmImage,
           targetAspectRatio: viewfinderAspect,
           mirrorHorizontal: isFrontCam,
+          rotationDegrees: _captureBitmapRotationDegrees,
           shutterCode: shutterCode,
           shutterTime: shutterTime,
           shutterLat: shutterLat,
@@ -1388,6 +1824,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
     required ui.Image? wmImage,
     required double targetAspectRatio,
     required bool mirrorHorizontal,
+    required int rotationDegrees,
     required String shutterCode,
     required DateTime shutterTime,
     required double? shutterLat,
@@ -1423,6 +1860,7 @@ class _CameraStampScreenState extends State<CameraStampScreen>
           'wmHeight': wmH,
           'targetAspectRatio': targetAspectRatio,
           'mirrorHorizontal': mirrorHorizontal,
+          'rotationDegrees': rotationDegrees,
           'outputPath': outPath,
           'quality': 93,
         },
@@ -1554,7 +1992,8 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                       minZoom: _minAvailableZoom,
                       maxZoom: _maxAvailableZoom,
                       isFrontCamera: _isFrontCameraActive,
-                      hasUltrawideBackLens: _hasUltrawideBackLens,
+                      hasUltrawideBackLens: _hasAnyUltrawideSupport,
+                      ultrawidePresetZoom: _ultrawideDisplayZoom,
                     ),
                     isWheelOpen: _showZoomWheel,
                     onZoomChanged: (z) {
@@ -1773,7 +2212,14 @@ class _CameraStampScreenState extends State<CameraStampScreen>
           _flashMode = mode;
           _showFlashBar = false;
         });
-        await _cameraController?.setFlashMode(mode);
+        if (_isNativeUltrawideActive) {
+          await _videoWatermarkChannel.invokeMethod(
+            'setNativeUltrawideTorch',
+            {'enabled': mode == FlashMode.torch},
+          ).catchError((_) {});
+        } else {
+          await _cameraController?.setFlashMode(mode);
+        }
       },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -2162,73 +2608,82 @@ class _CameraStampScreenState extends State<CameraStampScreen>
             _buildCameraPreviewOrBackground(),
             // Lapisan overlay transparan (dipisah dengan RepaintBoundary agar bisa
             // langsung dibakar ke video MP4 lewat Media3 Transformer).
+            // RotatedBox otomatis memutar & melebarkan layout watermark saat HP miring (landscape)!
             RepaintBoundary(
               key: _watermarkOnlyBoundaryKey,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  // Gradient bawah halus agar teks watermark selalu tajam terbaca
-                  if (_activeTemplateId != 'none')
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: 200,
-                      child: IgnorePointer(
-                        child: Container(
-                          decoration: const BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [Colors.transparent, Colors.black54],
+              child: RotatedBox(
+                quarterTurns: _watermarkUiQuarterTurns,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // Gradient bawah halus agar teks watermark selalu tajam terbaca
+                    if (_activeTemplateId != 'none')
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: _isLandscapeOrientation ? 170 : 200,
+                        child: IgnorePointer(
+                          child: Container(
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [Colors.transparent, Colors.black54],
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  // Mini Map di Pojok Kiri Atas (peta nyata, hanya jika diaktifkan)
-                  if (_showMiniMap && _activeTemplateId != 'none')
-                    Positioned(
-                      top: 12,
-                      left: 12,
-                      child: _buildMiniMapOverlay(),
-                    ),
-                  // Overlay Watermark (Ketuk -> Edit Tanda Air)
-                  if (_activeTemplateId != 'none')
-                    Positioned(
-                      left: isCentered ? 16 : 14,
-                      right: isCentered ? 16 : 58,
-                      bottom: isCentered ? 18 : 14,
-                      child: GestureDetector(
-                        onTap: () => _openEditTemplateSheet(context),
-                        child: isCentered
-                            ? Center(child: _buildLiveWatermarkContent())
-                            : _buildLiveWatermarkContent(),
+                    // Mini Map di Pojok Kiri Atas (peta nyata, hanya jika diaktifkan)
+                    if (_showMiniMap && _activeTemplateId != 'none')
+                      Positioned(
+                        top: 12,
+                        left: 12,
+                        child: _buildMiniMapOverlay(),
                       ),
-                    ),
-                  // Kode Foto Samping Vertikal (kode nyata, unik per foto)
-                  if (_showSideVerifyCode)
-                    Positioned(
-                      right: 4,
-                      top: 120,
-                      child: RotatedBox(
-                        quarterTurns: 1,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          color: Colors.black45,
-                          child: Text(
-                            '$_codeLabel: $_nextPhotoCode',
-                            style: const TextStyle(
-                              fontSize: 9,
-                              fontFamily: 'monospace',
-                              color: Colors.white70,
+                    // Overlay Watermark (Ketuk -> Edit Tanda Air)
+                    if (_activeTemplateId != 'none')
+                      Positioned(
+                        left: isCentered ? 16 : 14,
+                        right: isCentered
+                            ? 16
+                            : (_isLandscapeOrientation ? 26 : 58),
+                        bottom: isCentered ? 18 : 14,
+                        child: GestureDetector(
+                          onTap: () => _openEditTemplateSheet(context),
+                          child: isCentered
+                              ? Center(child: _buildLiveWatermarkContent())
+                              : _buildLiveWatermarkContent(),
+                        ),
+                      ),
+                    // Kode Foto Samping Vertikal (kode nyata, unik per foto)
+                    if (_showSideVerifyCode)
+                      Positioned(
+                        right: 4,
+                        top: 14,
+                        bottom: 14,
+                        child: Center(
+                          child: RotatedBox(
+                            quarterTurns: 1,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              color: Colors.black45,
+                              child: Text(
+                                '$_codeLabel: $_nextPhotoCode',
+                                style: const TextStyle(
+                                  fontSize: 9,
+                                  fontFamily: 'monospace',
+                                  color: Colors.white70,
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ],
@@ -2252,7 +2707,12 @@ class _CameraStampScreenState extends State<CameraStampScreen>
           color: Colors.black54,
           border: Border.all(color: Colors.white30),
         ),
-        child: Icon(icon, color: Colors.white, size: 19),
+        child: AnimatedRotation(
+          turns: _uiIconTurns,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          child: Icon(icon, color: Colors.white, size: 19),
+        ),
       ),
     );
   }
@@ -2273,6 +2733,37 @@ class _CameraStampScreenState extends State<CameraStampScreen>
         cacheWidth: 2048,
         gaplessPlayback: true,
         filterQuality: FilterQuality.high,
+      );
+    }
+    if (_isNativeUltrawideActive && _nativeUltrawideTextureId != null) {
+      if (_nativeUltrawideHandlesRotation) {
+        final portraitW =
+            math.min(_nativeUltrawidePreviewW, _nativeUltrawidePreviewH);
+        final portraitH =
+            math.max(_nativeUltrawidePreviewW, _nativeUltrawidePreviewH);
+        return ClipRect(
+          child: FittedBox(
+            fit: BoxFit.cover,
+            child: SizedBox(
+              width: portraitW,
+              height: portraitH,
+              child: Texture(textureId: _nativeUltrawideTextureId!),
+            ),
+          ),
+        );
+      }
+      return ClipRect(
+        child: FittedBox(
+          fit: BoxFit.cover,
+          child: RotatedBox(
+            quarterTurns: (_nativeUltrawideSensorOrientation ~/ 90) % 4,
+            child: SizedBox(
+              width: _nativeUltrawidePreviewW,
+              height: _nativeUltrawidePreviewH,
+              child: Texture(textureId: _nativeUltrawideTextureId!),
+            ),
+          ),
+        ),
       );
     }
     final controller = _cameraController;
@@ -2518,22 +3009,12 @@ class _CameraStampScreenState extends State<CameraStampScreen>
           if (_showAddress)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.location_on_outlined,
-                      size: 13 * scale, color: fc),
-                  const SizedBox(width: 3),
-                  Flexible(
-                    child: Text(
-                      _addressText,
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: bodyStyle(size: 11, weight: FontWeight.w500),
-                    ),
-                  ),
-                ],
+              child: Text(
+                _addressText,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: bodyStyle(size: 11, weight: FontWeight.w500),
               ),
             ),
           if (_showCoordinates)
@@ -3296,8 +3777,14 @@ class _CameraStampScreenState extends State<CameraStampScreen>
   Widget _buildBottomModeTab(TimemarkBottomMode mode, String label) {
     final active = _bottomMode == mode;
     return GestureDetector(
-      onTap: () {
+      onTap: () async {
         if (_isRecordingVideo || _bottomMode == mode) return;
+        if (_isNativeUltrawideActive) {
+          await _exitNativeUltrawideMode();
+          _currentZoom = 1.0;
+          _zoomNotifier.value = 1.0;
+        }
+        if (!mounted) return;
         setState(() => _bottomMode = mode);
         _saveSettings();
         // Re-inisialisasi kamera agar mode Video punya izin audio & preset video optimal
@@ -3412,6 +3899,28 @@ class _CameraStampScreenState extends State<CameraStampScreen>
                   _saveSettings();
                 },
               ),
+              const Spacer(),
+              if (_cachedLensInfo?['debugSummary'] != null) ...[
+                const Divider(height: 16),
+                Text(
+                  'Info Lensa HP',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: _textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  _cachedLensInfo!['debugSummary'].toString(),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontFamily: 'monospace',
+                    color: _textSecondary,
+                    height: 1.35,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

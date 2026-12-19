@@ -1,29 +1,46 @@
 package com.example.grid_and_timemark
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.provider.Settings
+import android.util.Size
 import android.view.KeyEvent
+import android.view.OrientationEventListener
 import android.view.PixelCopy
+import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import androidx.media3.common.MediaItem
@@ -42,6 +59,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.view.TextureRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -58,6 +76,20 @@ class MainActivity : FlutterActivity() {
     private var downloadReceiverRegistered: Boolean = false
     private var videoMethodChannel: MethodChannel? = null
     private var volumeShutterEnabled: Boolean = false
+    private var orientationListenerEnabled: Boolean = false
+    private var orientationEventListener: OrientationEventListener? = null
+    private var lastSnappedOrientationDeg: Int = 0
+
+    // Native Camera2 Ultrawide state (untuk HP yang menyembunyikan lensa ultrawide dari CameraX)
+    private var nativeUltraCameraDevice: CameraDevice? = null
+    private var nativeUltraCaptureSession: CameraCaptureSession? = null
+    private var nativeUltraPreviewBuilder: CaptureRequest.Builder? = null
+    private var nativeUltraSurfaceProducer: TextureRegistry.SurfaceProducer? = null
+    private var nativeUltraThread: HandlerThread? = null
+    private var nativeUltraHandler: Handler? = null
+    private var nativeUltraEvStep: Double = 0.1
+    private var nativeUltraEvMinIdx: Int = -12
+    private var nativeUltraEvMaxIdx: Int = 12
 
     private val downloadCompleteReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -282,6 +314,49 @@ class MainActivity : FlutterActivity() {
                     volumeShutterEnabled = call.argument<Boolean>("enabled") ?: false
                     result.success(true)
                 }
+                "setOrientationListenerEnabled" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    setOrientationTrackingEnabled(enabled)
+                    result.success(lastSnappedOrientationDeg)
+                }
+                "detectBackCameraLenses" -> {
+                    try {
+                        result.success(detectBackCameraLensesNative())
+                    } catch (e: Exception) {
+                        result.success(emptyMap<String, Any?>())
+                    }
+                }
+                "startNativeUltrawidePreview" -> {
+                    val cameraId = call.argument<String>("cameraId")
+                    val parentLogicalId = call.argument<String>("parentLogicalId")
+                    val usePhysicalRouting = call.argument<Boolean>("usePhysicalRouting") ?: false
+                    val flashTorch = call.argument<Boolean>("flashTorch") ?: false
+                    if (cameraId.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "cameraId ultrawide kosong", null)
+                        return@setMethodCallHandler
+                    }
+                    startNativeUltrawidePreview(
+                        cameraId = cameraId,
+                        parentLogicalId = parentLogicalId,
+                        usePhysicalRouting = usePhysicalRouting,
+                        flashTorch = flashTorch,
+                        result = result
+                    )
+                }
+                "stopNativeUltrawidePreview" -> {
+                    stopNativeUltrawidePreview()
+                    result.success(true)
+                }
+                "setNativeUltrawideExposure" -> {
+                    val ev = call.argument<Double>("ev") ?: 0.0
+                    setNativeUltrawideExposure(ev)
+                    result.success(true)
+                }
+                "setNativeUltrawideTorch" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    setNativeUltrawideTorch(enabled)
+                    result.success(true)
+                }
                 "captureWindowRegion" -> {
                     val left = call.argument<Int>("left") ?: 0
                     val top = call.argument<Int>("top") ?: 0
@@ -289,21 +364,23 @@ class MainActivity : FlutterActivity() {
                     val height = call.argument<Int>("height") ?: 0
                     val outputPath = call.argument<String>("outputPath")
                     val quality = call.argument<Int>("quality") ?: 94
+                    val rotationDegrees = call.argument<Int>("rotationDegrees") ?: 0
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || width <= 0 || height <= 0 || outputPath.isNullOrBlank()) {
                         result.error("UNSUPPORTED", "PixelCopy tidak tersedia atau ukuran tidak valid", null)
                         return@setMethodCallHandler
                     }
-                    captureWindowRegionFast(left, top, width, height, outputPath, quality, result)
+                    captureWindowRegionFast(left, top, width, height, outputPath, quality, rotationDegrees, result)
                 }
                 "burnWatermark" -> {
                     val inputPath = call.argument<String>("inputPath")
                     val watermarkPath = call.argument<String>("watermarkPath")
                     val outputPath = call.argument<String>("outputPath")
+                    val rotationDegrees = call.argument<Int>("rotationDegrees") ?: 0
                     if (inputPath.isNullOrBlank() || watermarkPath.isNullOrBlank() || outputPath.isNullOrBlank()) {
                         result.error("INVALID_ARGS", "Parameter path video/watermark tidak lengkap", null)
                         return@setMethodCallHandler
                     }
-                    burnWatermarkOnVideo(inputPath, watermarkPath, outputPath, result)
+                    burnWatermarkOnVideo(inputPath, watermarkPath, outputPath, rotationDegrees, result)
                 }
                 "compositePhotoWithWatermark" -> {
                     val rawPhotoPath = call.argument<String>("rawPhotoPath")
@@ -314,6 +391,7 @@ class MainActivity : FlutterActivity() {
                     val mirrorHorizontal = call.argument<Boolean>("mirrorHorizontal") ?: false
                     val outputPath = call.argument<String>("outputPath")
                     val quality = call.argument<Int>("quality") ?: 93
+                    val rotationDegrees = call.argument<Int>("rotationDegrees") ?: 0
                     if (rawPhotoPath.isNullOrBlank() || outputPath.isNullOrBlank()) {
                         result.error("INVALID_ARGS", "Parameter compositePhotoWithWatermark tidak lengkap", null)
                         return@setMethodCallHandler
@@ -328,7 +406,8 @@ class MainActivity : FlutterActivity() {
                                 targetAspectRatio = targetAspectRatio,
                                 mirrorHorizontal = mirrorHorizontal,
                                 outputPath = outputPath,
-                                quality = quality
+                                quality = quality,
+                                rotationDegrees = rotationDegrees
                             )
                             runOnUiThread { result.success(saved) }
                         } catch (e: Exception) {
@@ -445,6 +524,7 @@ class MainActivity : FlutterActivity() {
         inputPath: String,
         watermarkPath: String,
         outputPath: String,
+        rotationDegrees: Int,
         result: MethodChannel.Result
     ) {
         val inputFile = File(inputPath)
@@ -454,10 +534,18 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        val rawBitmap = BitmapFactory.decodeFile(wmFile.absolutePath)
+        var rawBitmap = BitmapFactory.decodeFile(wmFile.absolutePath)
         if (rawBitmap == null) {
             result.error("DECODE_ERROR", "Gagal membaca gambar watermark PNG", null)
             return
+        }
+
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        if (normRot == 90 || normRot == 180 || normRot == 270) {
+            val m = Matrix().apply { postRotate(normRot.toFloat()) }
+            val rotated = Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, m, true)
+            if (rotated != rawBitmap) rawBitmap.recycle()
+            rawBitmap = rotated
         }
 
         // Baca ukuran video asli (memperhitungkan rotasi portrait 90/270) agar watermark
@@ -563,6 +651,9 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (orientationListenerEnabled) {
+            orientationEventListener?.enable()
+        }
         val path = pendingApkPath
         if (path != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.canRequestPackageInstalls()) {
             pendingApkPath = null
@@ -571,6 +662,437 @@ class MainActivity : FlutterActivity() {
                 launchApkInstaller(file)
             }
         }
+    }
+
+    override fun onPause() {
+        orientationEventListener?.disable()
+        stopNativeUltrawidePreview()
+        super.onPause()
+    }
+
+    private fun setOrientationTrackingEnabled(enabled: Boolean) {
+        orientationListenerEnabled = enabled
+        if (enabled) {
+            if (orientationEventListener == null) {
+                orientationEventListener = object : OrientationEventListener(this) {
+                    override fun onOrientationChanged(orientation: Int) {
+                        if (orientation == ORIENTATION_UNKNOWN) return
+                        // Histeresis ±30° di sekitar 0/90/180/270 agar tidak goyang di sudut 45°
+                        val nextDeg = when {
+                            orientation >= 330 || orientation <= 30 -> 0
+                            orientation in 60..120 -> 90
+                            orientation in 150..210 -> 180
+                            orientation in 240..300 -> 270
+                            else -> lastSnappedOrientationDeg
+                        }
+                        if (nextDeg != lastSnappedOrientationDeg) {
+                            lastSnappedOrientationDeg = nextDeg
+                            runOnUiThread {
+                                videoMethodChannel?.invokeMethod(
+                                    "onDeviceOrientationChanged",
+                                    mapOf("degrees" to nextDeg)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (orientationEventListener?.canDetectOrientation() == true) {
+                orientationEventListener?.enable()
+            }
+        } else {
+            orientationEventListener?.disable()
+        }
+    }
+
+    private fun detectBackCameraLensesNative(): Map<String, Any?> {
+        val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return emptyMap()
+
+        data class BackCamInfo(
+            val id: String,
+            val equiv35mm: Float?,
+            val minFocal: Float?,
+            val minZoom: Float,
+            val maxZoom: Float,
+            val pixelCount: Long,
+            val backwardCompatible: Boolean,
+            val inCameraIdList: Boolean,
+            val parentLogicalId: String?
+        )
+
+        val publicIdSet = cm.cameraIdList.toSet()
+        val seenIds = linkedMapOf<String, BackCamInfo>()
+
+        fun inspectCameraId(id: String, inPublicList: Boolean, parentLogical: String?) {
+            if (seenIds.containsKey(id)) return
+            try {
+                val chars = cm.getCameraCharacteristics(id)
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                if (facing != CameraCharacteristics.LENS_FACING_BACK) return
+
+                val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+                val backwardCompat = caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)
+
+                val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull()
+                val sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                val equiv35 = if (focal != null && sensorSize != null && sensorSize.width > 0f) {
+                    (focal * 36.0f) / sensorSize.width
+                } else {
+                    null
+                }
+
+                val pixelRect = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                val pixelCount = if (pixelRect != null) {
+                    pixelRect.width.toLong() * pixelRect.height.toLong()
+                } else {
+                    0L
+                }
+
+                var minZ = 1.0f
+                var maxZ = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val range = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                    if (range != null) {
+                        minZ = range.lower
+                        maxZ = range.upper
+                    }
+                }
+
+                seenIds[id] = BackCamInfo(
+                    id = id,
+                    equiv35mm = equiv35,
+                    minFocal = focal,
+                    minZoom = minZ,
+                    maxZoom = maxZ,
+                    pixelCount = pixelCount,
+                    backwardCompatible = backwardCompat,
+                    inCameraIdList = inPublicList,
+                    parentLogicalId = parentLogical
+                )
+
+                // Periksa semua physical sub-camera di dalam logical multi-camera (API 28+)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && inPublicList) {
+                    for (physId in chars.physicalCameraIds) {
+                        if (!seenIds.containsKey(physId)) {
+                            inspectCameraId(physId, publicIdSet.contains(physId), id)
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 1. Pindai seluruh cameraIdList standar
+        for (id in cm.cameraIdList) {
+            inspectCameraId(id, inPublicList = true, parentLogical = null)
+        }
+
+        // 2. Pindai ID tersembunyi OEM yang sering dipakai Samsung/Xiaomi/Redmi/OPPO/Vivo
+        val hiddenCandidates = listOf("2", "3", "4", "5", "6", "20", "21", "22", "50", "51", "52", "60", "61")
+        for (hiddenId in hiddenCandidates) {
+            if (!seenIds.containsKey(hiddenId)) {
+                inspectCameraId(hiddenId, inPublicList = false, parentLogical = null)
+            }
+        }
+
+        val backCams = seenIds.values.toList()
+        if (backCams.isEmpty()) return emptyMap()
+
+        // Pilih lensa utama dari cameraIdList publik: prioritaskan logical multi-camera (<0.95x),
+        // lalu ID "0", lalu lensa terdekat ~25mm.
+        val publicBacks = backCams.filter { it.inCameraIdList }
+        val primary = publicBacks.firstOrNull { it.minZoom < 0.95f && it.backwardCompatible }
+            ?: publicBacks.firstOrNull { it.id == "0" && it.backwardCompatible }
+            ?: publicBacks.filter { it.backwardCompatible }.minByOrNull {
+                kotlin.math.abs((it.equiv35mm ?: 25f) - 25f)
+            }
+            ?: backCams.first()
+
+        // Cari kandidat ultrawide sejati (panjang fokus jauh lebih lebar dari lensa utama,
+        // minimal 3MP agar tidak salah pilih sensor depth 0.3MP / makro 2MP).
+        val primaryEquiv = primary.equiv35mm
+        val primaryFocal = primary.minFocal
+
+        val ultrawideCandidates = backCams
+            .filter { cam ->
+                cam.id != primary.id &&
+                    cam.backwardCompatible &&
+                    (cam.pixelCount == 0L || cam.pixelCount >= 3_000_000L)
+            }
+            .filter { cam ->
+                val widerByEquiv = primaryEquiv != null &&
+                    cam.equiv35mm != null &&
+                    cam.equiv35mm <= primaryEquiv * 0.78f &&
+                    cam.equiv35mm >= 8.0f
+                val widerByFocal = primaryEquiv == null &&
+                    primaryFocal != null &&
+                    cam.minFocal != null &&
+                    cam.minFocal <= primaryFocal * 0.78f
+                widerByEquiv || widerByFocal
+            }
+
+        // Prioritaskan ultrawide yang sudah ada di cameraIdList publik; jika tidak ada, ambil
+        // kandidat physical / hidden OEM terlebar untuk jalur Native Camera2!
+        val publicUltrawide = ultrawideCandidates
+            .filter { it.inCameraIdList }
+            .minByOrNull { it.equiv35mm ?: it.minFocal ?: 999f }
+        val nativeUltrawide = ultrawideCandidates
+            .filter { !it.inCameraIdList }
+            .minByOrNull { it.equiv35mm ?: it.minFocal ?: 999f }
+
+        val bestUltra = publicUltrawide ?: nativeUltrawide
+
+        var ultraRatio = 0.6
+        if (bestUltra != null) {
+            val rawRatio = when {
+                primaryEquiv != null && bestUltra.equiv35mm != null && primaryEquiv > 0f ->
+                    (bestUltra.equiv35mm / primaryEquiv).toDouble()
+                primaryFocal != null && bestUltra.minFocal != null && primaryFocal > 0f ->
+                    (bestUltra.minFocal / primaryFocal).toDouble()
+                else -> 0.6
+            }
+            ultraRatio = ((rawRatio.coerceIn(0.45, 0.75) * 10.0).toInt() / 10.0)
+                .coerceIn(0.5, 0.7)
+        } else if (primary.minZoom < 0.95f) {
+            ultraRatio = ((primary.minZoom.toDouble() * 10.0).toInt() / 10.0)
+                .coerceIn(0.5, 0.8)
+        }
+
+        val ultrawideMode = when {
+            primary.minZoom < 0.95f -> "logical_zoom"
+            publicUltrawide != null -> "camerax_id"
+            nativeUltrawide != null && nativeUltrawide.parentLogicalId != null -> "native_physical"
+            nativeUltrawide != null -> "native_direct"
+            else -> "none"
+        }
+
+        val lensSummary = backCams.joinToString(", ") { c ->
+            val mm = c.equiv35mm?.let { "${it.toInt()}mm" } ?: "?"
+            val mp = if (c.pixelCount > 0) "${(c.pixelCount / 1_000_000L)}MP" else ""
+            val tag = when {
+                c.inCameraIdList -> ""
+                c.parentLogicalId != null -> "[phys:${c.parentLogicalId}]"
+                else -> "[hidden]"
+            }
+            "ID${c.id}($mm${if (mp.isNotEmpty()) "/$mp" else ""}$tag)"
+        }
+        val debugSummary = "${Build.MANUFACTURER} ${Build.MODEL} • minZ:${String.format("%.1f", primary.minZoom)} • $ultrawideMode • $lensSummary"
+
+        return mapOf(
+            "primaryBackId" to primary.id,
+            "ultrawideBackId" to publicUltrawide?.id,
+            "nativeUltrawideId" to nativeUltrawide?.id,
+            "nativeParentLogicalId" to nativeUltrawide?.parentLogicalId,
+            "ultrawideMode" to ultrawideMode,
+            "ultrawideZoomRatio" to ultraRatio,
+            "logicalMinZoom" to primary.minZoom.toDouble(),
+            "hasPhysicalUltrawide" to (bestUltra != null || primary.minZoom < 0.95f),
+            "debugSummary" to debugSummary
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startNativeUltrawidePreview(
+        cameraId: String,
+        parentLogicalId: String?,
+        usePhysicalRouting: Boolean,
+        flashTorch: Boolean,
+        result: MethodChannel.Result
+    ) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            result.error("NO_PERMISSION", "Izin kamera belum diberikan", null)
+            return
+        }
+        val engine = flutterEngine
+        if (engine == null) {
+            result.error("NO_ENGINE", "FlutterEngine belum siap", null)
+            return
+        }
+        val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        if (cm == null) {
+            result.error("NO_CAMERA_MANAGER", "CameraManager tidak tersedia", null)
+            return
+        }
+
+        stopNativeUltrawidePreview()
+
+        val thread = HandlerThread("NativeUltrawideCam").apply { start() }
+        val handler = Handler(thread.looper)
+        nativeUltraThread = thread
+        nativeUltraHandler = handler
+
+        val targetOpenId = if (usePhysicalRouting && !parentLogicalId.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            parentLogicalId
+        } else {
+            cameraId
+        }
+
+        try {
+            val ultraChars = cm.getCameraCharacteristics(cameraId)
+            val sensorOrientation = ultraChars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            val map = ultraChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val sizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList() ?: emptyList()
+
+            // Pilih resolusi preview 4:3 paling tajam hingga 1920x1440 (bidang pandang penuh 4:3)
+            val bestSize = sizes
+                .filter { it.width <= 1920 && it.height <= 1440 && it.width >= 640 && it.height >= 480 }
+                .sortedWith(
+                    compareBy<Size> { kotlin.math.abs((it.width.toDouble() / it.height.toDouble()) - (4.0 / 3.0)) > 0.08 }
+                        .thenByDescending { it.width * it.height }
+                )
+                .firstOrNull()
+                ?: sizes.maxByOrNull { it.width * it.height }
+                ?: Size(1440, 1080)
+
+            // Baca rentang exposure compensation (EV) lensa ultrawide
+            val aeRange = ultraChars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+            val aeStep = ultraChars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
+            nativeUltraEvMinIdx = aeRange?.lower ?: -12
+            nativeUltraEvMaxIdx = aeRange?.upper ?: 12
+            nativeUltraEvStep = aeStep?.toDouble()?.takeIf { it > 0.0 } ?: 0.1667
+
+            val producer = engine.renderer.createSurfaceProducer()
+            producer.setSize(bestSize.width, bestSize.height)
+            nativeUltraSurfaceProducer = producer
+            val surface: Surface = producer.surface
+            val handlesRotation = producer.handlesCropAndRotation()
+
+            var replied = false
+            fun replyError(code: String, msg: String) {
+                if (replied) return
+                replied = true
+                stopNativeUltrawidePreview()
+                runOnUiThread { result.error(code, msg, null) }
+            }
+            fun replySuccess() {
+                if (replied) return
+                replied = true
+                runOnUiThread {
+                    result.success(
+                        mapOf(
+                            "textureId" to producer.id(),
+                            "width" to bestSize.width,
+                            "height" to bestSize.height,
+                            "sensorOrientation" to sensorOrientation,
+                            "handlesCropAndRotation" to handlesRotation,
+                            "minEv" to (nativeUltraEvMinIdx * nativeUltraEvStep),
+                            "maxEv" to (nativeUltraEvMaxIdx * nativeUltraEvStep),
+                            "stepEv" to nativeUltraEvStep
+                        )
+                    )
+                }
+            }
+
+            cm.openCamera(targetOpenId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    nativeUltraCameraDevice = camera
+                    try {
+                        val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                            addTarget(surface)
+                            set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                            if (flashTorch) {
+                                set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+                            }
+                        }
+                        nativeUltraPreviewBuilder = reqBuilder
+
+                        val sessionCallback = object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(session: CameraCaptureSession) {
+                                nativeUltraCaptureSession = session
+                                try {
+                                    session.setRepeatingRequest(reqBuilder.build(), null, handler)
+                                    replySuccess()
+                                } catch (e: Exception) {
+                                    replyError("PREVIEW_START_ERROR", e.message ?: "Gagal memulai preview ultrawide")
+                                }
+                            }
+
+                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                replyError("SESSION_CONFIG_FAILED", "Gagal mengonfigurasi sesi ultrawide ($cameraId)")
+                            }
+                        }
+
+                        if (usePhysicalRouting && !parentLogicalId.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            val outConfig = OutputConfiguration(surface).apply {
+                                setPhysicalCameraId(cameraId)
+                            }
+                            val sessionConfig = SessionConfiguration(
+                                SessionConfiguration.SESSION_REGULAR,
+                                listOf(outConfig),
+                                { cmd -> handler.post(cmd) },
+                                sessionCallback
+                            )
+                            camera.createCaptureSession(sessionConfig)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            camera.createCaptureSession(listOf(surface), sessionCallback, handler)
+                        }
+                    } catch (e: Exception) {
+                        replyError("SESSION_ERROR", e.message ?: "Gagal membuat sesi kamera ultrawide")
+                    }
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    camera.close()
+                    if (nativeUltraCameraDevice == camera) {
+                        nativeUltraCameraDevice = null
+                    }
+                    replyError("CAMERA_DISCONNECTED", "Kamera ultrawide terputus")
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    camera.close()
+                    if (nativeUltraCameraDevice == camera) {
+                        nativeUltraCameraDevice = null
+                    }
+                    replyError("CAMERA_OPEN_ERROR", "Gagal membuka kamera ultrawide (code=$error)")
+                }
+            }, handler)
+        } catch (e: Exception) {
+            stopNativeUltrawidePreview()
+            result.error("ULTRAWIDE_INIT_ERROR", e.message ?: "Gagal menginisialisasi lensa ultrawide", null)
+        }
+    }
+
+    private fun setNativeUltrawideExposure(ev: Double) {
+        val session = nativeUltraCaptureSession ?: return
+        val builder = nativeUltraPreviewBuilder ?: return
+        val handler = nativeUltraHandler ?: return
+        val idx = (ev / nativeUltraEvStep).toInt().coerceIn(nativeUltraEvMinIdx, nativeUltraEvMaxIdx)
+        try {
+            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, idx)
+            session.setRepeatingRequest(builder.build(), null, handler)
+        } catch (_: Exception) {}
+    }
+
+    private fun setNativeUltrawideTorch(enabled: Boolean) {
+        val session = nativeUltraCaptureSession ?: return
+        val builder = nativeUltraPreviewBuilder ?: return
+        val handler = nativeUltraHandler ?: return
+        try {
+            builder.set(
+                CaptureRequest.FLASH_MODE,
+                if (enabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
+            )
+            session.setRepeatingRequest(builder.build(), null, handler)
+        } catch (_: Exception) {}
+    }
+
+    private fun stopNativeUltrawidePreview() {
+        try { nativeUltraCaptureSession?.close() } catch (_: Exception) {}
+        nativeUltraCaptureSession = null
+        nativeUltraPreviewBuilder = null
+        try { nativeUltraCameraDevice?.close() } catch (_: Exception) {}
+        nativeUltraCameraDevice = null
+        try { nativeUltraSurfaceProducer?.release() } catch (_: Exception) {}
+        nativeUltraSurfaceProducer = null
+        try {
+            nativeUltraThread?.quitSafely()
+        } catch (_: Exception) {}
+        nativeUltraThread = null
+        nativeUltraHandler = null
     }
 
     private fun findFirstView(root: View, predicate: (View) -> Boolean): View? {
@@ -613,6 +1135,7 @@ class MainActivity : FlutterActivity() {
         height: Int,
         outputPath: String,
         quality: Int,
+        rotationDegrees: Int,
         result: MethodChannel.Result
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
@@ -686,16 +1209,26 @@ class MainActivity : FlutterActivity() {
                             }
                             return@execute
                         }
+                        val normRot = ((rotationDegrees % 360) + 360) % 360
+                        val finalBmp = if (normRot == 90 || normRot == 180 || normRot == 270) {
+                            val rotMatrix = Matrix().apply { postRotate(normRot.toFloat()) }
+                            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, rotMatrix, true)
+                            if (rotated != bmp) bmp.recycle()
+                            rotated
+                        } else {
+                            bmp
+                        }
+
                         val outFile = File(outputPath)
                         FileOutputStream(outFile).use { fos ->
-                            bmp.compress(
+                            finalBmp.compress(
                                 Bitmap.CompressFormat.JPEG,
                                 quality.coerceIn(75, 100),
                                 fos
                             )
                             fos.flush()
                         }
-                        bmp.recycle()
+                        finalBmp.recycle()
                         runOnUiThread { result.success(outFile.absolutePath) }
                     } catch (e: Exception) {
                         bmp.recycle()
@@ -733,7 +1266,8 @@ class MainActivity : FlutterActivity() {
         targetAspectRatio: Double,
         mirrorHorizontal: Boolean,
         outputPath: String,
-        quality: Int
+        quality: Int,
+        rotationDegrees: Int = 0
     ): String {
         val rawFile = File(rawPhotoPath)
         if (!rawFile.exists()) {
@@ -795,8 +1329,28 @@ class MainActivity : FlutterActivity() {
             photoBmp = rotated
         }
 
+        // 2b. Pastikan orientasi hasil foto mengikuti rotasi HP (Landscape 90/270 atau Upside-down 180)
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        val isLandscapeTarget = normRot == 90 || normRot == 270
+        if (isLandscapeTarget && photoBmp.width < photoBmp.height) {
+            val rotM = Matrix().apply { postRotate(normRot.toFloat()) }
+            val rotated = Bitmap.createBitmap(photoBmp, 0, 0, photoBmp.width, photoBmp.height, rotM, true)
+            if (rotated != photoBmp) photoBmp.recycle()
+            photoBmp = rotated
+        } else if (normRot == 180) {
+            val rotM = Matrix().apply { postRotate(180f) }
+            val rotated = Bitmap.createBitmap(photoBmp, 0, 0, photoBmp.width, photoBmp.height, rotM, true)
+            if (rotated != photoBmp) photoBmp.recycle()
+            photoBmp = rotated
+        }
+
         // 3. Center-crop tepat ke rasio viewfinder (4:3, 16:9, 1:1, atau Full — 100% anti-gepeng)
-        val safeRatio = targetAspectRatio.coerceIn(0.3, 3.0)
+        val rawSafeRatio = targetAspectRatio.coerceIn(0.3, 3.0)
+        val safeRatio = if (isLandscapeTarget && rawSafeRatio < 1.0) {
+            (1.0 / rawSafeRatio).coerceIn(0.3, 3.0)
+        } else {
+            rawSafeRatio
+        }
         val curW = photoBmp.width.toDouble()
         val curH = photoBmp.height.toDouble()
         val curRatio = curW / curH
@@ -827,11 +1381,17 @@ class MainActivity : FlutterActivity() {
 
         // 4. Tempel overlay TimeMark transparan tepat seukuran frame hasil crop
         if (watermarkRgba != null && wmWidth > 0 && wmHeight > 0) {
-            val wmBmp = Bitmap.createBitmap(wmWidth, wmHeight, Bitmap.Config.ARGB_8888)
+            var wmBmp = Bitmap.createBitmap(wmWidth, wmHeight, Bitmap.Config.ARGB_8888)
             wmBmp.copyPixelsFromBuffer(ByteBuffer.wrap(watermarkRgba))
+            if (normRot == 90 || normRot == 180 || normRot == 270) {
+                val wmRot = Matrix().apply { postRotate(normRot.toFloat()) }
+                val rotatedWm = Bitmap.createBitmap(wmBmp, 0, 0, wmBmp.width, wmBmp.height, wmRot, true)
+                if (rotatedWm != wmBmp) wmBmp.recycle()
+                wmBmp = rotatedWm
+            }
             canvas.drawBitmap(
                 wmBmp,
-                Rect(0, 0, wmWidth, wmHeight),
+                Rect(0, 0, wmBmp.width, wmBmp.height),
                 Rect(0, 0, cropW, cropH),
                 paint
             )
@@ -853,6 +1413,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        orientationEventListener?.disable()
+        orientationEventListener = null
+        stopNativeUltrawidePreview()
         if (downloadReceiverRegistered) {
             try {
                 unregisterReceiver(downloadCompleteReceiver)

@@ -173,7 +173,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _checkAndShowChangelog() async {
-    const versionKey = '1_2_2';
+    const versionKey = '1_2_3';
     try {
       final dir = await getApplicationDocumentsDirectory();
       final file = File('${dir.path}/hide_changelog_$versionKey.txt');
@@ -323,7 +323,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       showDialog(
                         context: context,
                         builder: (ctx) =>
-                            const ChangelogDialog(versionKey: '1_2_2'),
+                            const ChangelogDialog(versionKey: '1_2_3'),
                       );
                     },
                   ),
